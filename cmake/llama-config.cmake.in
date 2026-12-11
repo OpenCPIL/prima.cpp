@@ -73,6 +73,15 @@ find_library(llama_LIBRARY llama
     HINTS ${LLAMA_LIB_DIR})
 
 set(_llama_link_deps "${ggml_LIBRARY}" "@GGML_LINK_LIBRARIES@")
+if (NOT LLAMA_SHARED_LIB)
+    find_library(llama_ZMQ_LIBRARY NAMES zmq)
+    if (NOT llama_ZMQ_LIBRARY)
+        set(llama_FOUND FALSE)
+        set(llama_NOT_FOUND_MESSAGE "The static llama library requires ZeroMQ (libzmq)")
+        return()
+    endif()
+    list(APPEND _llama_link_deps "${llama_ZMQ_LIBRARY}" Threads::Threads)
+endif()
 set(_llama_transient_defines "@GGML_TRANSIENT_DEFINES@")
 
 add_library(llama UNKNOWN IMPORTED)
