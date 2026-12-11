@@ -154,7 +154,7 @@ if (GGML_TARGET_DEFINES)
 endif()
 get_target_property(GGML_LINK_LIBRARIES ggml LINK_LIBRARIES)
 
-set_target_properties(llama PROPERTIES PUBLIC_HEADER ${CMAKE_CURRENT_SOURCE_DIR}/include/llama.h)
+set_target_properties(llama PROPERTIES PUBLIC_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/llama.h;${CMAKE_CURRENT_SOURCE_DIR}/common/profiler.h")
 install(TARGETS llama LIBRARY PUBLIC_HEADER)
 
 configure_package_config_file(

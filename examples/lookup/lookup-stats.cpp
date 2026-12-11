@@ -21,7 +21,7 @@ int main(int argc, char ** argv){
 
     gpt_init();
 
-    const int n_draft = params.n_draft;
+    const int n_draft = params.speculative.n_max;
 
     // init llama.cpp
     llama_backend_init();
