@@ -1244,6 +1244,13 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         return;
     }
 
+    if (params.n_world > 1) {
+        // fitting creates probe contexts - they would bind the rank's ring ports twice and exchange
+        // dummy messages, so the auto-fit is disabled for distributed runs
+        COM_TRC("%s", "skipping param fitting for distributed inference (world > 1)\n");
+        return;
+    }
+
     COM_TRC("%s", "fitting params to device memory ...\n");
     COM_TRC("%s", "(for bugs during this step try to reproduce them with -fit off, or provide --verbose logs if the bug only occurs with -fit on)\n");
 
@@ -1514,7 +1521,9 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         common_set_adapter_lora(lctx, params.lora_adapters);
     }
 
-    if (params.warmup) {
+    // a dist worker's llama_process serves the ring - the dummy warmup run would consume real messages
+    // instead of the master's first chunk, so workers skip it
+    if (params.warmup && !(params.n_world > 1 && params.rank != 0)) {
         COM_TRC("%s", "warming up the model with an empty run - please wait ... (--no-warmup to disable)\n");
 
         std::vector<llama_token> tmp;

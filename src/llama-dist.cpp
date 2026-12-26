@@ -97,6 +97,23 @@ void llama_dist_init(llama_context * ctx) {
 
     // let the peers settle before the first connect races in (same as the legacy branch)
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // drop stale frames left by a previous run (e.g. a stop that was queued while no peer was bound).
+    // poll first: the vendored cppzmq recv_multipart may not return on EAGAIN otherwise
+    for (zmq::socket_t * s : { ctx->dist_recv, ctx->dist_sig_recv }) {
+        while (true) {
+            zmq::pollitem_t item{* s, 0, ZMQ_POLLIN, 0};
+            zmq::poll(&item, 1, std::chrono::milliseconds(0));
+
+            if (!(item.revents & ZMQ_POLLIN)) {
+                break;
+            }
+
+            std::vector<zmq::message_t> msgs;
+            if (!zmq::recv_multipart(*s, std::back_inserter(msgs), zmq::recv_flags::none)) {
+                break;
+            }
+        }
+    }
 
     LLAMA_LOG_INFO("%s: rank = %u, world = %u, window = [%d, %d), ring: %s -> %u, %u <- %s\n",
             __func__, rank, n_world, cparams.window_lo, cparams.window_hi,

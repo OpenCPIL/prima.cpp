@@ -5672,7 +5672,6 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
             }
 
             msg.hidden.assign(hid, hid + (size_t) msg.n_tokens*n_embd);
-            msg.ops.clear();
             msg.hello = 0;
 
             llama_dist_send(this, msg);
@@ -5698,6 +5697,8 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
         msg.ops = dist_ops_pending;
         dist_ops_pending.clear();
 
+        msg.chunk = (int32_t) (off / n_ub);
+
         if (!dist_hello_done) {
             msg.hello    = 1;
             msg.n_ctx    = cparams.n_ctx;
@@ -5714,8 +5715,14 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
 
         llama_dist_msg rep;
 
-        if (!llama_dist_recv(this, rep) || rep.hidden.size() != len*(size_t) n_embd) {
-            LLAMA_LOG_ERROR("%s: the hidden-state ring was broken during decode\n", __func__);
+        if (!llama_dist_recv(this, rep)) {
+            LLAMA_LOG_ERROR("%s: ring disconnected while waiting for hidden state\n", __func__);
+            rc = -1;
+            break;
+        }
+
+        if (rep.hidden.size() != len*(size_t) n_embd) {
+            LLAMA_LOG_ERROR("%s: bad hidden size %zu, expected %zu\n", __func__, rep.hidden.size(), len*(size_t) n_embd);
             rc = -1;
             break;
         }
