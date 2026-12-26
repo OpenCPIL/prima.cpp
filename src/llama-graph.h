@@ -1347,7 +1347,11 @@ struct llm_graph_context {
     //
 
     // tok_scale: applied to token rows only
-    ggml_tensor * build_inp_embd(ggml_tensor * tok_embd, float tok_scale = 1.0f) const;
+    // out_raw_embd (optional): the raw input-embedding tensor (batch.embd path) without token scaling -
+    //   for models with a token-derived auxiliary input path (e.g. gemma4 PLE) running a layer-window
+    //   graph, where the hidden state entering the window comes from the previous stage, while the
+    //   auxiliary inputs still need to be built from token ids
+    ggml_tensor * build_inp_embd(ggml_tensor * tok_embd, float tok_scale = 1.0f, ggml_tensor ** out_raw_embd = nullptr) const;
 
     // the state input of an MTP graph: rows of the h_nextn device buffer of ctx_state_src (see llama_set_ctx_state_src()),
     // or uploaded from ubatch.embd_state
