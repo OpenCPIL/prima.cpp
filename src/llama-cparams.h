@@ -22,6 +22,11 @@ struct llama_cparams {
 
     int32_t  nextn_layer_offset = 0;
 
+    // layer-window: build only layers [window_lo, window_hi) in this context.
+    // window_hi < 0 means n_layer. Windows must cover the whole model.
+    int32_t  window_lo = 0;
+    int32_t  window_hi = -1;
+
     float rope_freq_base;
     float rope_freq_scale;
 

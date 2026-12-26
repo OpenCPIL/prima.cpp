@@ -227,6 +227,34 @@ llama_context::llama_context(
     cparams.rope_scaling_type = params.rope_scaling_type;
     cparams.pooling_type      = params.pooling_type;
 
+    // layer-window: set before create_memory so the memories can filter layers
+    cparams.window_lo = params.window_lo;
+    cparams.window_hi = params.window_hi;
+
+    if (cparams.window_hi < 0) {
+        cparams.window_hi = (int32_t) hparams.n_layer();
+    }
+    if (hparams.n_layer() > 0) {
+        GGML_ASSERT(cparams.window_lo >= 0 && cparams.window_lo < cparams.window_hi && cparams.window_hi <= (int32_t) hparams.n_layer());
+    }
+
+    // layer-window: with shared KV (gemma3n/gemma4), every windowed layer must find its KV source
+    //   inside the same window, else the memory cannot map the reuse (for gemma4 this means
+    //   window_lo <= n_layer_kv_from_start - 2 for a suffix starting at the shared block)
+    if (hparams.n_layer() > 0 && hparams.n_layer_kv_from_start >= 0 &&
+        (cparams.window_lo > 0 || cparams.window_hi < (int32_t) hparams.n_layer())) {
+        for (uint32_t il = (uint32_t) cparams.window_lo; il < (uint32_t) cparams.window_hi; ++il) {
+            if (!hparams.has_kv(il)) {
+                const int32_t il_src = (int32_t) hparams.kv_source(il);
+
+                if (il_src < cparams.window_lo || il_src >= cparams.window_hi) {
+                    GGML_ABORT("%s: layer-window [%d, %d) keeps layer %d but its KV source layer %d is outside the window\n",
+                            __func__, cparams.window_lo, cparams.window_hi, (int) il, il_src);
+                }
+            }
+        }
+    }
+
     cparams.n_ctx            = params.n_ctx           == 0    ? hparams.n_ctx_train           : params.n_ctx;
     cparams.rope_freq_base   = params.rope_freq_base  == 0.0f ? hparams.rope_freq_base_train  : params.rope_freq_base;
     cparams.rope_freq_scale  = params.rope_freq_scale == 0.0f ? hparams.rope_freq_scale_train : params.rope_freq_scale;
@@ -4721,6 +4749,8 @@ llama_context_params llama_context_default_params() {
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
+        /*.window_lo                   =*/ 0,
+        /*.window_hi                   =*/ -1,
     };
 
     return result;

@@ -437,6 +437,12 @@ extern "C" {
         // a source/target/parent context
         // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
         struct llama_context * ctx_other;
+
+        // layer-window: the context builds and owns only layers [window_lo, window_hi)
+        // window_hi < 0 means n_layer. the KV and recurrent memories allocate only
+        // the owned layers. windows of multiple contexts must cover [0, n_layer)
+        int32_t window_lo;
+        int32_t window_hi;
     };
 
     struct llama_model_tensor_override {
