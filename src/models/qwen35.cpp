@@ -161,17 +161,26 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    // layer-window: build only layers [window_lo, window_hi); hi < 0 means n_layer.
+    const int32_t win_lo = cparams.window_lo;
+    const int32_t win_hi = cparams.window_hi < 0 ? (int32_t) n_layer : cparams.window_hi;
+
+    GGML_ASSERT(win_lo >= 0 && win_lo < win_hi && win_hi <= (int32_t) n_layer);
+
     inpL = build_inp_embd(model.tok_embd);
 
     cb(inpL, "model.input_embed", -1);
 
     auto * inp = build_inp_mem_hybrid();
 
-    ggml_tensor * inp_pos     = build_inp_pos();
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_pos = build_inp_pos();
+
+    // prefix windows never reach the last layer; with n_outputs == 0 the
+    // out-ids input tensor would be unbacked and abort in set_input
+    ggml_tensor * inp_out_ids = win_hi < (int32_t) n_layer ? nullptr : build_inp_out_ids();
 
     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
-    for (int il = 0; il < n_layer; ++il) {
+    for (int il = win_lo; il < win_hi; ++il) {
         res->t_layer_inp[il] = inpL;
 
         ggml_tensor * inpSA = inpL;
@@ -225,6 +234,14 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
         inpL = cur;
     }
     cur = inpL;
+
+    if (win_hi < (int32_t) n_layer) {
+        // layer-window: prefix context - expose the boundary hidden state
+        // (input of layer win_hi) and stop; expand it so the sched keeps it
+        res->t_layer_inp[win_hi] = inpL;
+        ggml_build_forward_expand(gf, inpL);
+        return;
+    }
 
     cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
 

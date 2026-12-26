@@ -184,6 +184,14 @@ public:
 llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         llm_graph_context(params),
         n_embd_per_layer(model.hparams.n_embd_per_layer) {
+    // layer-window: build only layers [win_lo, win_hi); the hidden state is exchanged at the boundaries
+    const int win_lo = cparams.window_lo;
+    const int win_hi = cparams.window_hi > 0 ? std::min(cparams.window_hi, (int) n_layer) : (int) n_layer;
+    const bool is_prefix = win_hi < (int) n_layer;
+    const bool win_active = win_lo > 0 || win_hi < (int) n_layer;
+
+    GGML_ASSERT(win_lo >= 0 && win_lo < win_hi && win_hi <= (int) n_layer);
+
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
@@ -196,7 +204,8 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     }
 
     // important: do not normalize weights for raw embeddings input (i.e. encoded image emdeddings)
-    inpL = build_inp_embd(model.tok_embd, sqrtf(n_embd));
+    ggml_tensor * inp_embd_raw = nullptr;
+    inpL = build_inp_embd(model.tok_embd, sqrtf(n_embd), &inp_embd_raw);
     cb(inpL, "inp_scaled", -1);
 
     // inp_pos - contains the positions
@@ -218,11 +227,19 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         inp_per_layer = project_per_layer_inputs(inpL, inp_per_layer);
     }
 
+    // layer-window: for a suffix window, the hidden state entering the layers comes from the previous
+    //   stage (batch.embd), while the PLE above was built from the token ids (batch.token)
+    if (win_lo > 0) {
+        GGML_ASSERT(inp_embd_raw && "gemma4 layer-window suffix requires batch.embd hidden state");
+        inpL = inp_embd_raw;
+    }
+
     const bool needs_unmasked_nextn =
         cparams.embeddings_nextn && !cparams.embeddings_nextn_masked;
 
     // KV-shared layers do not write to the KV cache, so prune non-output token rows before the first KV-shared layer
-    bool prune_shared = !needs_unmasked_nextn &&
+    // layer-window: row pruning is incompatible with exchanging hidden states at the window boundary
+    bool prune_shared = !needs_unmasked_nextn && !win_active &&
                         hparams.n_layer_kv_from_start > 0 && hparams.n_layer_kv_from_start < n_layer &&
                         !cparams.embeddings;
     for (int il = (int) hparams.n_layer_kv_from_start; prune_shared && il <= n_layer; ++il) {
@@ -233,9 +250,9 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
     ggml_tensor * inp_prune_ids = nullptr;
     ggml_tensor * inp_prune_keep = nullptr;
-    ggml_tensor * inp_out_ids = prune_shared ? nullptr : build_inp_out_ids();
+    ggml_tensor * inp_out_ids = (prune_shared || is_prefix) ? nullptr : build_inp_out_ids();
 
-    for (int il = 0; il < n_layer; ++il) {
+    for (int il = win_lo; il < win_hi; ++il) {
         if (prune_shared && il == (int) hparams.n_layer_kv_from_start) {
             ggml_tensor * full     = inp_attn->self_attn_mask.raw;
             ggml_tensor * full_swa = inp_attn->self_attn_mask_swa.raw;
@@ -474,6 +491,13 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         // input for next layer
         inpL = cur;
     }
+    // layer-window: prefix stage stops at the window boundary, exporting the hidden state to t_layer_inp
+    if (is_prefix) {
+        res->t_layer_inp[win_hi] = inpL;
+        ggml_build_forward_expand(gf, inpL);
+        return;
+    }
+
     cur = inpL;
     if (prune_shared) {
         cur = ggml_get_rows(ctx0, cur, inp_prune_keep);

@@ -59,6 +59,14 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    // layer-window: build only layers [window_lo, window_hi); hi < 0 means n_layer.
+    // A context with hi < n_layer outputs the layer-input hidden state at hi
+    // (via res->t_layer_inp and cparams.embeddings_layer_inp) instead of logits.
+    const int32_t win_lo = cparams.window_lo;
+    const int32_t win_hi = cparams.window_hi < 0 ? (int32_t) n_layer : cparams.window_hi;
+
+    GGML_ASSERT(win_lo >= 0 && win_lo < win_hi && win_hi <= (int32_t) n_layer);
+
     inpL = build_inp_embd(model.tok_embd);
 
     // inp_pos - contains the positions
@@ -66,9 +74,13 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
 
     auto * inp_attn = build_attn_inp_kv();
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    // prefix windows do not reach the last layer, so the out-ids crop is unused;
+    // creating it with n_outputs == 0 would yield an unbacked input tensor
+    ggml_tensor * inp_out_ids = win_hi < (int32_t) n_layer ? nullptr : build_inp_out_ids();
 
-    for (int il = 0; il < n_layer; ++il) {
+    for (int il = win_lo; il < win_hi; ++il) {
+        res->t_layer_inp[il] = inpL;
+
         ggml_tensor * inpSA = inpL;
 
         // norm
@@ -124,6 +136,17 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
         inpL = cur;
     }
     cur = inpL;
+
+    if (win_hi < (int32_t) n_layer) {
+        // layer-window: this context owns a prefix window - expose the hidden
+        // state at the window boundary (input of layer win_hi) and stop.
+        // the boundary tensor feeds no node here, so expand it explicitly to
+        // keep it in the graph and sched-assigned (host extraction path)
+        res->t_layer_inp[win_hi] = inpL;
+        ggml_build_forward_expand(gf, inpL);
+
+        return;
+    }
 
     cur = build_norm(cur,
             model.output_norm, NULL,
