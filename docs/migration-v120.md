@@ -1,0 +1,117 @@
+# Migration to llama.cpp v1.2.0 (branch `research-v120`)
+
+Phase 0 inventory. Base: llama.cpp tag `v1.2.0` (commit `7b923e60a`, fetched
+shallow as `llamacpp-v1.2.0`). The old line stays frozen: tag
+`legacy-ac1bf78` = former `research` HEAD (`ac1bf78`), untouched.
+
+## What the distributed layer was in the old fork
+
+- `src/llama-dist.h` - layer-window rank mapping: `this_layer_is_mine()`,
+  `map_layer_to_local_id()`, `map_layer_to_subgf_id()` over a
+  `uint32_t n_layer_window[32]` ring (rank order `[1..n-1, 0]`).
+- `src/llama-dist-wire.h` + `src/llama-dist.cpp` (~930 lines) - ZeroMQ wire
+  between ranks: batch metadata (`sync_meta` also carries KV ops:
+  clear / seq_rm / seq_add / seq_cp), then activations (`sub_gf_out`).
+- Socket lifecycle inside `src/llama.cpp` / `llama-context.h`
+  (`send/recv/master/signal_socket`, `n_world > 1` only).
+- Graph side: single context, trunk split into subgraphs per rank
+  (`map_layer_to_subgf_id`), boundary activations as graph outputs.
+- Public API: `llama_bcast_layer_setup()`, `llama_recv_layer_setup()`,
+  `llama_context_n_layer_window()`.
+- CLI UX: `llama-cli/server` args `--world N --rank R --master H --next H
+  -lw "16,8"` + auto scheduler when `-lw` is omitted (world2-local/world3
+  smoke scripts).
+- Vulkan: dev/vram split changes tied to the subgraph mechanism.
+- Tests: `test-layer-window.cpp`, `test-state-hybrid.cpp` (554 lines,
+  hybrid recurrent-state save/load incl. multi-seq), smoke tier
+  `scripts/smoke/world{1,2,3}-*`.
+
+## What v1.2.0 already provides (fork work that retires)
+
+- `qwen35` / `qwen35moe`: full upstream support (arch, hparams, GDN ops,
+  hybrid memory, MTP contexts). Fork loader/ops work is superseded.
+- `gemma4` / `gemma3` / `gemma3n`: present (incl. shared-KV `kv_source`,
+  PLE, `n_layer_nextn`/MTP tolerance - the fork's `4065570` is upstream).
+- decode graph reuse: upstream `llm_graph_input_i::can_reuse()` + graph
+  reuse cache - the fork `graph-reuse*` branches are superseded.
+- `embeddings_layer_inp` (`llama_get_embeddings_layer_inp()`) - per-layer
+  hidden export, exactly the boundary-hook the window needs.
+- memory layer filters: `llama_kv_cache` / `llama_memory_hybrid*` take
+  `filter/reuse/share` callbacks - window memory clipping needs no new
+  subsystem.
+
+## The new mechanism (proven in the PoC)
+
+Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
+(base `7b923e60a`), full results in `poc/README.md`. Checks P0-P1, A-E2:
+
+- `llama_context_params.window_lo/window_hi` -> `llama_cparams`, validated
+  in the context ctor before `create_memory()`; KV/RS memories allocate
+  only the owned layers via the filter wrappers in
+  `llama_model::create_memory()`.
+- model graph builders loop `win_lo..win_hi`, export boundary hidden via
+  `res->t_layer_inp` + `embeddings_layer_inp`, suffix re-injects it through
+  `batch.embd`; gemma4 uses dual batches (token ids + embd on every row)
+  so the token-derived PLE keeps working; `prune_shared` is off while a
+  window is active.
+- bit-exact vs world-1 on qwen2 / qwen35 / gemma3 / gemma4, CPU, CPU
+  flash-attn, Vulkan (`-ngl 99`), and two-process TCP; heterogeneous
+  CPU-prefix + GPU-suffix adds no error beyond the device gap.
+- gemma4 boundary rule: `k <= n_layer_kv_from_start - 2` (E2B <= 13,
+  E4B <= 22), enforced today by the kv-cache reuse assert - port must
+  turn it into an explicit window validation error.
+- known upstream quirk: `prune_shared` path deviates from the unpruned
+  path (maxabs 0.2466 logits on E2B, greedy equal) - windows reproduce
+  the exact unpruned computation.
+
+## Port decisions (agreed)
+
+- fork CLI UX (`--world/--rank/--master/--next/-lw`) is kept; `-lw` sizes
+  map to per-rank `[window_lo, window_hi)`.
+- transport: ZeroMQ ring as before (libzmq stays an optional dep
+  `LLAMA_ZMQ_LDFLAGS`); payloads become boundary-hidden chunks + sampled
+  tokens + the existing KV-op control set (from `sync_meta`).
+- no `llama_set_layer_window()`; window is fixed at context init via
+  params only.
+- carried from old fork: qwen35 MTP tolerance behavior (re-verify against
+  upstream), AGENTS.md resource limits (12 CPU cap, no llama-perplexity
+  in Build, commit per step, no heavy background).
+- not carried: subgraph splitting, bcast/recv_layer_setup API, old
+  Vulkan dist code, graph-reuse branches, fork model enablement.
+
+## Phases
+
+1. [done] core window mechanism (params, memory filters, graph guards,
+   `build_inp_embd` out-param) + builders qwen2/qwen35/gemma3/gemma4
+   (commits a4464f6..c7a861f; explicit shared-KV boundary abort with the
+   `k <= n_layer_kv_from_start - 2` rule replaces the raw reuse assert)
+2. [done] `llama-dist` v2: ZMQ ring over windowed contexts inside
+   `llama_process` (KV ops replayed per rank, hello param check, signal-ring
+   stop, warmup/probes forced local, `--fit` disabled for dist), CLI args,
+   llama-completion worker mode, stable smoke tier
+   (05d3436, 6c76603, 8171280, 0ac3445)
+3. [done] validation (all via llama-completion, greedy, byte-identical to
+   world-1 unless noted):
+   - CPU: qwen2.5-0.5b world2 (12,12) + world3 (8,8,8) 16 tokens;
+     Qwen3.5-0.8B world2 242-token multi-chunk prefill (regression tier
+     for the mrope fix below); gemma-3-270m world2 (9,9);
+     gemma4-E2B world2 (22,13)
+   - CPU flash-attn: world2 == world1 (maxabs 0.0 at library level too)
+   - Vulkan (RX 550): world2 == world1 with -ngl 99; flash-attn on ==
+     flash-attn on; gemma3 SWA world2 == world1
+   - heterogeneous: CPU worker rank + Vulkan master rank, same ring -
+     full 16-token stream equal
+   - found and fixed: mrope section expansion ([p, p, p, 0]) is applied by
+     llama_batch_allocr only to token rows; ring stages receive embedding
+     rows, so qwen35 windows got [p, 0, 0, 0] and diverged from world-1 in
+     the very first chunk (commit 1083056)
+   - retained upstream quirk from the PoC: upstream's own `prune_shared`
+     pass deviates from the unpruned pass (E2B logits maxabs 0.2466,
+     greedy equal); windowed ranks compute the exact unpruned path
+   - the old llama.cpp-upstream stale worktree file
+     ggml/src/ggml-vulkan-shaders.hpp (untracked leftover of the legacy
+     branch) blocked the new Vulkan build; moved aside to /tmp
+   - known gaps (follow-ups, not regressions): auto-scheduler from the
+     legacy branch not ported (-lw manual only); cyclic/repeating windows
+     not supported; llama-server worker mode not wired (llama-completion
+     tier only); cross-machine multi-slot dist (single seq per row asserted)
