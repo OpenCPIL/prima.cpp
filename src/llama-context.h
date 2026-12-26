@@ -3,6 +3,7 @@
 #include "llama.h"
 #include "llama-ext.h"
 #include "llama-cparams.h"
+#include "llama-dist.h"
 #include "llama-graph.h"
 #include "llama-adapter.h"
 #include "llama-impl.h"
@@ -19,6 +20,11 @@
 struct llama_model;
 class llama_batch_allocr;
 class llama_moe_cache;
+
+namespace zmq {
+    class context_t;
+    class socket_t;
+}
 
 class llama_io_read_i;
 class llama_io_write_i;
@@ -125,6 +131,26 @@ struct llama_context {
     void set_embeddings_nextn(bool value, bool masked);
     void set_embeddings_layer_inp(uint32_t lid, bool enable);
     void set_embeddings_layer_inp_dev(bool value);
+
+    //
+    // distributed inference (world > 1) - see src/llama-dist.h
+    //
+
+    // queue a KV-cache op for broadcast on the next decode (master rank only)
+    void dist_queue_op(const llama_dist_msg::op & op) { dist_ops_pending.push_back(op); }
+
+    int decode_dist(const llama_batch_ext & batch_inp);
+
+    zmq::context_t * dist_zctx     = nullptr;
+    zmq::socket_t  * dist_send     = nullptr;
+    zmq::socket_t  * dist_recv     = nullptr;
+    zmq::socket_t  * dist_sig_recv = nullptr;
+    zmq::socket_t  * dist_sig_send = nullptr;
+
+    bool dist_local      = false; // internal decode, do not re-enter the dist path
+    bool dist_hello_done = false;
+
+    std::vector<llama_dist_msg::op> dist_ops_pending;
 
     // whether decode accepts entries whose embd is a row of ctx_other's layer input device buffer
     bool supports_embd_row() const;

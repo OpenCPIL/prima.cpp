@@ -2,7 +2,9 @@
 
 #include "llama.h"
 
+#include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #define LLAMA_MAX_SEQ 256
@@ -26,6 +28,16 @@ struct llama_cparams {
     // window_hi < 0 means n_layer. Windows must cover the whole model.
     int32_t  window_lo = 0;
     int32_t  window_hi = -1;
+
+    // distributed inference (world > 1): the window above is derived from these
+    //   fields by llama_dist_windows() at context construction
+    uint32_t n_world = 1;
+    uint32_t rank    = 0;
+    std::array<uint32_t, LLAMA_MAX_WORLD> n_layer_window = {};
+    std::string master_ip   = "127.0.0.1";
+    std::string next_node_ip = "127.0.0.1";
+    uint32_t data_port   = 5555;
+    uint32_t signal_port = 6666;
 
     float rope_freq_base;
     float rope_freq_scale;

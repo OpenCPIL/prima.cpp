@@ -16,6 +16,7 @@ set(LLAMA_CORE_SOURCES
     llama-chat.cpp
     llama-context.cpp
     llama-cparams.cpp
+    llama-dist.cpp
     llama-grammar.cpp
     llama-graph.cpp
     llama-hparams.cpp
@@ -71,6 +72,20 @@ target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
 
 find_package(Threads REQUIRED)
 target_link_libraries(llama PUBLIC ggml PRIVATE Threads::Threads)
+
+# distributed inference (world > 1) talks over ZeroMQ. without libzmq the library
+# still builds, but starting a context with n_world > 1 aborts (see src/llama-dist.cpp)
+find_package(PkgConfig QUIET)
+if (PkgConfig_FOUND)
+    pkg_check_modules(ZMQ IMPORTED_TARGET libzmq)
+endif()
+if (ZMQ_FOUND)
+    target_link_libraries(llama PUBLIC PkgConfig::ZMQ)
+    target_compile_definitions(llama PRIVATE LLAMA_USE_ZMQ)
+    message(STATUS "llama: distributed inference (world > 1) enabled (libzmq)")
+else()
+    message(WARNING "libzmq not found - building llama without distributed inference support")
+endif()
 
 if (BUILD_SHARED_LIBS)
     set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)

@@ -151,6 +151,20 @@ int llama_completion(int argc, char ** argv) {
         return 1;
     }
 
+    if (params.n_world > 1 && params.rank != 0) {
+        // worker rank: serve the hidden-state ring until the master stops it. no prompts,
+        // no sampling - the master (rank 0) owns the output head
+        LOG_INF("%s: distributed worker rank %d of %d - serving the ring\n",
+                __func__, params.rank, params.n_world);
+
+        llama_batch_ext * batch = llama_batch_ext_init(ctx);
+
+        llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+        llama_batch_ext_free(batch);
+
+        return 0;
+    }
+
     llama_memory_t mem = llama_get_memory(ctx);
     const llama_vocab * vocab = llama_model_get_vocab(model);
 

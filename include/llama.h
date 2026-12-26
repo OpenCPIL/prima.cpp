@@ -38,6 +38,8 @@
 
 #define LLAMA_TOKEN_NULL -1
 
+#define LLAMA_MAX_WORLD 32
+
 #define LLAMA_FILE_MAGIC_GGLA 0x67676c61u // 'ggla'
 #define LLAMA_FILE_MAGIC_GGSN 0x6767736eu // 'ggsn'
 #define LLAMA_FILE_MAGIC_GGSQ 0x67677371u // 'ggsq'
@@ -443,6 +445,25 @@ extern "C" {
         // the owned layers. windows of multiple contexts must cover [0, n_layer)
         int32_t window_lo;
         int32_t window_hi;
+
+        // distributed inference (world > 1): each rank computes the window derived from
+        // n_layer_window and exchanges boundary activations over a ZeroMQ ring.
+        // rank 0 is the master: it owns the last window (logits) and drives every decode.
+        // workers are the same binaries started with a different --rank; their llama_decode
+        // serves the ring until stopped. requires a build with libzmq (see src/CMakeLists.txt)
+        //
+        // n_layer_window is indexed by rank, the layer walk starts at rank 1:
+        //   -lw "16,8" world 2, 24 layers: rank 1 owns [0, 8), master rank 0 owns [8, 24)
+        // the sum must equal n_layer (one contiguous window per rank). repeating/cyclic
+        // windows of the legacy llama-dist (tag legacy-ac1bf78) are not supported yet.
+        // all-zero n_layer_window is only valid with n_world == 1
+        uint32_t n_world;
+        uint32_t rank;
+        uint32_t n_layer_window[LLAMA_MAX_WORLD];
+        const char * master_ip;     // NULL -> "127.0.0.1"
+        const char * next_node_ip;  // NULL -> "127.0.0.1"
+        uint32_t data_port;         // rank r binds data_port + r      (default 5555)
+        uint32_t signal_port;       // rank r binds signal_port + r    (default 6666)
     };
 
     struct llama_model_tensor_override {

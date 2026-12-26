@@ -1755,6 +1755,13 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.n_outputs_max_per_seq = std::max(params.n_outputs_max_per_seq, 0);
     cparams.n_batch           = params.n_batch;
     cparams.n_ubatch          = params.n_ubatch;
+    cparams.n_world           = params.n_world;
+    cparams.rank              = params.rank;
+    std::copy(params.n_layer_window.begin(), params.n_layer_window.end(), std::begin(cparams.n_layer_window));
+    cparams.master_ip         = params.master_ip.c_str();
+    cparams.next_node_ip      = params.next_node_ip.c_str();
+    cparams.data_port         = params.data_port;
+    cparams.signal_port       = params.signal_port;
     cparams.n_threads         = params.cpuparams.n_threads;
     cparams.n_threads_batch   = params.cpuparams_batch.n_threads == -1 ?
                                 params.cpuparams.n_threads : params.cpuparams_batch.n_threads;

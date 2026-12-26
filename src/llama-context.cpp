@@ -19,6 +19,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -166,6 +168,36 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
     /*.n_tokens_per_seq =*/ 1,
 };
 
+//
+// distributed inference (world > 1): the master context registers its memory here so that
+// the llama_memory_* entry points can queue KV ops for broadcast to the ring (see decode_dist)
+//
+
+static std::mutex & llama_dist_registry_mutex() {
+    static std::mutex m;
+
+    return m;
+}
+
+static std::map<llama_memory_i *, llama_context *> & llama_dist_registry() {
+    static std::map<llama_memory_i *, llama_context *> registry;
+
+    return registry;
+}
+
+// the dist master owning this memory, or nullptr if it is not a distributed context
+static llama_context * llama_dist_master(llama_memory_t mem) {
+    if (mem == nullptr) {
+        return nullptr;
+    }
+
+    std::lock_guard<std::mutex> guard(llama_dist_registry_mutex());
+
+    auto it = llama_dist_registry().find(mem);
+
+    return it == llama_dist_registry().end() ? nullptr : it->second;
+}
+
 llama_context::llama_context(
         const llama_model & model,
               llama_context_params params) :
@@ -230,6 +262,43 @@ llama_context::llama_context(
     // layer-window: set before create_memory so the memories can filter layers
     cparams.window_lo = params.window_lo;
     cparams.window_hi = params.window_hi;
+
+    // distributed inference (world > 1): derive this rank's layer window from n_layer_window
+    cparams.n_world = params.n_world < 1 ? (uint32_t) 1 : params.n_world;
+    cparams.rank    = params.rank;
+
+    if (params.master_ip != nullptr) {
+        cparams.master_ip = params.master_ip;
+    }
+    if (params.next_node_ip != nullptr) {
+        cparams.next_node_ip = params.next_node_ip;
+    }
+    cparams.data_port   = params.data_port   != 0 ? params.data_port   : 5555;
+    cparams.signal_port = params.signal_port != 0 ? params.signal_port : 6666;
+
+    std::copy(std::begin(params.n_layer_window), std::end(params.n_layer_window), cparams.n_layer_window.begin());
+
+    if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT) {
+        GGML_ASSERT(cparams.rank < cparams.n_world && "rank must be smaller than n_world");
+
+        llama_dist_windows wins[LLAMA_MAX_WORLD];
+
+        if (!llama_dist_compute_windows(cparams.n_layer_window.data(), cparams.n_world,
+                                        (int32_t) hparams.n_layer(), wins)) {
+            GGML_ABORT("could not compute the distributed layer windows");
+        }
+
+        cparams.window_lo = wins[cparams.rank].lo;
+        cparams.window_hi = wins[cparams.rank].hi;
+
+        // worker ranks stream the boundary hidden state of their last computed layer to the ring
+        if (cparams.rank != 0) {
+            cparams.embeddings_layer_inp[cparams.window_hi] = true;
+        }
+
+        LLAMA_LOG_INFO("%s: dist rank = %u of %u, window = [%d, %d)\n",
+                __func__, cparams.rank, cparams.n_world, cparams.window_lo, cparams.window_hi);
+    }
 
     if (cparams.window_hi < 0) {
         cparams.window_hi = (int32_t) hparams.n_layer();
@@ -696,11 +765,31 @@ llama_context::llama_context(
     if (sched_child) {
         ctx_parent->ctx_children.push_back(this);
     }
+
+    if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT) {
+        llama_dist_init(this);
+
+        if (cparams.rank == 0) {
+            std::lock_guard<std::mutex> guard(llama_dist_registry_mutex());
+
+            llama_dist_registry()[get_memory()] = this;
+        }
+    }
 }
 
 llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+
+    if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT) {
+        if (cparams.rank == 0) {
+            std::lock_guard<std::mutex> guard(llama_dist_registry_mutex());
+
+            llama_dist_registry().erase(get_memory());
+        }
+
+        llama_dist_free(this);
+    }
 
     // the MoE cache reads its counters from the devices
     moe_cache.reset();
@@ -2393,6 +2482,10 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
+    if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !dist_local) {
+        return decode_dist(batch_inp);
+    }
+
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
         return encode(batch_inp);
@@ -4751,6 +4844,13 @@ llama_context_params llama_context_default_params() {
         /*.ctx_other                   =*/ nullptr,
         /*.window_lo                   =*/ 0,
         /*.window_hi                   =*/ -1,
+        /*.n_world                     =*/ 1,
+        /*.rank                        =*/ 0,
+        /*.n_layer_window              =*/ { 0 },
+        /*.master_ip                   =*/ nullptr,
+        /*.next_node_ip                =*/ nullptr,
+        /*.data_port                   =*/ 5555,
+        /*.signal_port                 =*/ 6666,
     };
 
     return result;
@@ -5188,6 +5288,12 @@ void llama_memory_clear(llama_memory_t mem, bool data) {
     }
 
     mem->clear(data);
+
+    if (llama_context * mctx = llama_dist_master(mem)) {
+        llama_dist_msg::op op;
+        op.type = llama_dist_msg::OP_CLEAR;
+        mctx->dist_queue_op(op);
+    }
 }
 
 bool llama_memory_seq_rm(
@@ -5199,7 +5305,18 @@ bool llama_memory_seq_rm(
         return true;
     }
 
-    return mem->seq_rm(seq_id, p0, p1);
+    const bool res = mem->seq_rm(seq_id, p0, p1);
+
+    if (llama_context * mctx = llama_dist_master(mem)) {
+        llama_dist_msg::op op;
+        op.type = llama_dist_msg::OP_SEQ_RM;
+        op.seq_id = seq_id;
+        op.p0 = p0;
+        op.p1 = p1;
+        mctx->dist_queue_op(op);
+    }
+
+    return res;
 }
 
 void llama_memory_seq_cp(
@@ -5213,6 +5330,16 @@ void llama_memory_seq_cp(
     }
 
     mem->seq_cp(seq_id_src, seq_id_dst, p0, p1);
+
+    if (llama_context * mctx = llama_dist_master(mem)) {
+        llama_dist_msg::op op;
+        op.type = llama_dist_msg::OP_SEQ_CP;
+        op.seq_id = seq_id_src;
+        op.seq_id_dst = seq_id_dst;
+        op.p0 = p0;
+        op.p1 = p1;
+        mctx->dist_queue_op(op);
+    }
 }
 
 void llama_memory_seq_keep(
@@ -5223,6 +5350,13 @@ void llama_memory_seq_keep(
     }
 
     mem->seq_keep(seq_id);
+
+    if (llama_context * mctx = llama_dist_master(mem)) {
+        llama_dist_msg::op op;
+        op.type = llama_dist_msg::OP_SEQ_KEEP;
+        op.seq_id = seq_id;
+        mctx->dist_queue_op(op);
+    }
 }
 
 void llama_memory_seq_add(
@@ -5236,6 +5370,16 @@ void llama_memory_seq_add(
     }
 
     mem->seq_add(seq_id, p0, p1, delta);
+
+    if (llama_context * mctx = llama_dist_master(mem)) {
+        llama_dist_msg::op op;
+        op.type = llama_dist_msg::OP_SEQ_ADD;
+        op.seq_id = seq_id;
+        op.p0 = p0;
+        op.p1 = p1;
+        op.delta = delta;
+        mctx->dist_queue_op(op);
+    }
 }
 
 void llama_memory_seq_div(
@@ -5249,6 +5393,16 @@ void llama_memory_seq_div(
     }
 
     mem->seq_div(seq_id, p0, p1, d);
+
+    if (llama_context * mctx = llama_dist_master(mem)) {
+        llama_dist_msg::op op;
+        op.type = llama_dist_msg::OP_SEQ_DIV;
+        op.seq_id = seq_id;
+        op.p0 = p0;
+        op.p1 = p1;
+        op.delta = d;
+        mctx->dist_queue_op(op);
+    }
 }
 
 llama_pos llama_memory_seq_pos_min(
@@ -5381,6 +5535,204 @@ int llama_context::encode(const llama_batch & batch_inp) {
 int llama_context::decode(const llama_batch & batch_inp) {
     llama_batch_compat compat(this, batch_inp);
     return decode(*compat.batch_ext);
+}
+
+//
+// distributed inference (world > 1) over layer windows - see src/llama-dist.h
+//
+
+static bool llama_dist_arch_dual(const llama_model & model) {
+    // gemma4 PLE is token-derived, so non-prefix windows must carry token ids together with the hidden
+    return model.arch == LLM_ARCH_GEMMA4 || model.arch == LLM_ARCH_GEMMA4_ASSISTANT;
+}
+
+int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
+    const uint32_t n_world = cparams.n_world;
+    const uint32_t rank    = cparams.rank;
+
+    const int32_t n_embd = (int32_t) model.hparams.n_embd;
+    const size_t  n_pos  = model.hparams.n_pos_per_embd();
+    const bool    dual   = llama_dist_arch_dual(model);
+
+    auto fill_msg = [&](llama_dist_msg & msg, size_t off, size_t len) {
+        msg.n_tokens = (uint32_t) len;
+        msg.tokens.resize(len);
+        msg.pos.resize(n_pos*len);
+        msg.n_seq_id.assign(len, 1);
+        msg.seq_id.resize(len);
+        msg.logits.resize(len);
+
+        for (size_t i = 0; i < len; ++i) {
+            const auto & tok = batch_inp.tokens[off + i];
+
+            GGML_ASSERT(tok.seq_ids.size() == 1 && "distributed decode requires a single sequence per row");
+
+            msg.tokens[i] = (int32_t) tok.id;
+            msg.seq_id[i] = (int32_t) *tok.seq_ids.begin();
+            msg.logits[i] = tok.output ? 1 : 0;
+
+            for (size_t j = 0; j < n_pos; ++j) {
+                msg.pos[j*len + i] = (int32_t) tok.pos[j];
+            }
+        }
+    };
+
+    auto apply_ops = [&](const llama_dist_msg & msg) {
+        llama_memory_t mem = get_memory();
+
+        for (const auto & op : msg.ops) {
+            switch (op.type) {
+                case llama_dist_msg::OP_CLEAR:    llama_memory_clear(mem, true);                                  break;
+                case llama_dist_msg::OP_SEQ_RM:   llama_memory_seq_rm(mem, op.seq_id, op.p0, op.p1);              break;
+                case llama_dist_msg::OP_SEQ_CP:   llama_memory_seq_cp(mem, op.seq_id, op.seq_id_dst, op.p0, op.p1); break;
+                case llama_dist_msg::OP_SEQ_KEEP: llama_memory_seq_keep(mem, op.seq_id);                          break;
+                case llama_dist_msg::OP_SEQ_ADD:  llama_memory_seq_add(mem, op.seq_id, op.p0, op.p1, op.delta);   break;
+                case llama_dist_msg::OP_SEQ_DIV:  llama_memory_seq_div(mem, op.seq_id, op.p0, op.p1, (int) op.delta); break;
+            }
+        }
+    };
+
+    // a legacy batch view over the message + received hidden rows
+    struct dist_batch {
+        llama_batch              b = {};
+        std::vector<llama_seq_id *> ptrs;
+        std::vector<int8_t>      no_logits;
+    };
+
+    auto make_batch = [&](dist_batch & db, llama_dist_msg & msg, float * hidden) {
+        const size_t len = msg.n_tokens;
+
+        db.ptrs.resize(len);
+        db.no_logits.assign(len, 0);
+
+        llama_batch & b = db.b;
+
+        b.n_tokens = (int32_t) len;
+        b.token    = (hidden == nullptr || dual) ? msg.tokens.data() : nullptr;
+        b.embd     = hidden; // not owned, the caller keeps the message alive
+        b.pos      = msg.pos.data();
+        b.n_seq_id = msg.n_seq_id.data();
+
+        for (size_t i = 0; i < len; ++i) {
+            db.ptrs[i] = &msg.seq_id[i];
+        }
+
+        b.seq_id = db.ptrs.data();
+
+        // only the master tail produces logits. prefix windows skip the out-ids crop, but
+        // zero flags also keep n_outputs == 0 in the reserve
+        b.logits = rank == 0 ? msg.logits.data() : db.no_logits.data();
+    };
+
+    dist_local = true;
+
+    int rc = 0;
+
+    if (rank != 0) {
+        // worker: serve the ring until the master stops us or disconnects
+        while (true) {
+            llama_dist_msg msg;
+
+            if (!llama_dist_recv(this, msg)) {
+                break;
+            }
+
+            if (msg.hello) {
+                GGML_ASSERT(msg.world == (int32_t) n_world && "n_world mismatch between ranks");
+                GGML_ASSERT(msg.n_ctx == (int32_t) cparams.n_ctx && "n_ctx mismatch between ranks");
+                GGML_ASSERT(msg.n_ubatch == (int32_t) cparams.n_ubatch && "n_ubatch mismatch between ranks");
+                GGML_ASSERT(msg.n_layer == (int32_t) model.hparams.n_layer() && "model mismatch between ranks");
+                GGML_ASSERT(msg.n_embd == n_embd && "model mismatch between ranks");
+            }
+
+            apply_ops(msg);
+
+            const bool first_stage = cparams.window_lo == 0;
+
+            if (!first_stage) {
+                GGML_ASSERT(msg.hidden.size() == (size_t) msg.n_tokens*n_embd && "hidden rows do not match");
+            }
+
+            dist_batch db;
+
+            make_batch(db, msg, first_stage ? nullptr : msg.hidden.data());
+
+            rc = decode(db.b);
+            if (rc != 0) {
+                LLAMA_LOG_ERROR("%s: rank %u decode failed, rc = %d\n", __func__, rank, rc);
+                break;
+            }
+
+            float * hid = llama_get_embeddings_layer_inp(this, (uint32_t) cparams.window_hi);
+            if (hid == nullptr) {
+                LLAMA_LOG_ERROR("%s: rank %u has no boundary hidden state at layer %d\n",
+                        __func__, rank, cparams.window_hi);
+                rc = -1;
+                break;
+            }
+
+            msg.hidden.assign(hid, hid + (size_t) msg.n_tokens*n_embd);
+            msg.ops.clear();
+            msg.hello = 0;
+
+            llama_dist_send(this, msg);
+        }
+
+        dist_local = false;
+
+        // a stopped or broken ring is the worker's normal exit; decode errors are not
+        return rc;
+    }
+
+    // master: one ring round-trip per n_ubatch chunk, then decode the tail locally
+    const size_t n_rows = batch_inp.tokens.size();
+    const size_t n_ub   = cparams.n_ubatch;
+
+    for (size_t off = 0; off < n_rows; off += n_ub) {
+        const size_t len = std::min(n_ub, n_rows - off);
+
+        llama_dist_msg msg;
+
+        fill_msg(msg, off, len);
+
+        msg.ops = dist_ops_pending;
+        dist_ops_pending.clear();
+
+        if (!dist_hello_done) {
+            msg.hello    = 1;
+            msg.n_ctx    = cparams.n_ctx;
+            msg.n_batch  = cparams.n_batch;
+            msg.n_ubatch = cparams.n_ubatch;
+            msg.n_layer  = (int32_t) model.hparams.n_layer();
+            msg.n_embd   = n_embd;
+            msg.world    = n_world;
+
+            dist_hello_done = true;
+        }
+
+        llama_dist_send(this, msg);
+
+        llama_dist_msg rep;
+
+        if (!llama_dist_recv(this, rep) || rep.hidden.size() != len*(size_t) n_embd) {
+            LLAMA_LOG_ERROR("%s: the hidden-state ring was broken during decode\n", __func__);
+            rc = -1;
+            break;
+        }
+
+        dist_batch db;
+
+        make_batch(db, msg, rep.hidden.data());
+
+        rc = decode(db.b);
+        if (rc != 0) {
+            break;
+        }
+    }
+
+    dist_local = false;
+
+    return rc;
 }
 
 ///

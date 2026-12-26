@@ -24,6 +24,7 @@
 #include <numeric>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread> // for hardware_concurrency
@@ -1670,6 +1671,83 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.n_ubatch = value;
         }
     ).set_env("LLAMA_ARG_UBATCH"));
+    add_opt(common_arg(
+        {"-w", "--world", "--world-size"}, "N",
+        string_format("number of ranks for distributed inference (default: %d)", params.n_world),
+        [](common_params & params, int value) {
+            GGML_ASSERT(value >= 1 && value <= LLAMA_MAX_WORLD && "n_world must be in [1, LLAMA_MAX_WORLD]");
+            params.n_world = value;
+        }
+    ).set_env("LLAMA_ARG_N_WORLD"));
+    add_opt(common_arg(
+        {"--rank", "--my-rank"}, "N",
+        string_format("my rank for distributed inference, 0 = master (default: %d)", params.rank),
+        [](common_params & params, int value) {
+            params.rank = value;
+        }
+    ).set_env("LLAMA_ARG_RANK"));
+    add_opt(common_arg(
+        {"-lw", "--layer-window", "--n-layer-window"}, "N",
+        string_format("layers per rank for distributed inference, ring order starting at rank 1 (e.g., 16,8). "
+                      "the sum must equal the model's layer count. rank 0 (master) owns the last slice"),
+        [](common_params & params, const std::string & value) {
+            std::stringstream ss(value);
+            std::string item;
+            size_t index = 0;
+
+            while (std::getline(ss, item, ',')) {
+                int num;
+
+                try {
+                    num = std::stoi(item);
+                } catch (...) {
+                    throw std::invalid_argument("non-integer value found in --layer-window");
+                }
+
+                if (num <= 0) {
+                    throw std::invalid_argument("all values in --layer-window must be positive integers");
+                }
+
+                if (index >= LLAMA_MAX_WORLD) {
+                    throw std::invalid_argument("too many values in --layer-window");
+                }
+
+                params.n_layer_window[index++] = (uint32_t) num;
+            }
+
+            if (index == 0) {
+                throw std::invalid_argument("--layer-window cannot be empty");
+            }
+        }
+    ).set_env("LLAMA_ARG_N_LAYER_WINDOW"));
+    add_opt(common_arg(
+        {"-mip", "--master", "--master-ip"}, "IPAddress",
+        string_format("ip address of the master node (default: %s)", params.master_ip.c_str()),
+        [](common_params & params, const std::string & value) {
+            params.master_ip = value;
+        }
+    ).set_env("LLAMA_ARG_MASTER_IP"));
+    add_opt(common_arg(
+        {"-nip", "--next", "--next-ip"}, "IPAddress",
+        string_format("ip address of the next node in the ring (default: %s)", params.next_node_ip.c_str()),
+        [](common_params & params, const std::string & value) {
+            params.next_node_ip = value;
+        }
+    ).set_env("LLAMA_ARG_NEXT_IP"));
+    add_opt(common_arg(
+        {"--data-port"}, "N",
+        string_format("data port base for distributed inference (default: %d)", params.data_port),
+        [](common_params & params, int value) {
+            params.data_port = value;
+        }
+    ).set_env("LLAMA_ARG_DATA_PORT"));
+    add_opt(common_arg(
+        {"--signal-port"}, "N",
+        string_format("signal port base for distributed inference (default: %d)", params.signal_port),
+        [](common_params & params, int value) {
+            params.signal_port = value;
+        }
+    ).set_env("LLAMA_ARG_SIGNAL_PORT"));
     add_opt(common_arg(
         {"--keep"}, "N",
         string_format("number of tokens to keep from the initial prompt (default: %d, -1 = all)", params.n_keep),

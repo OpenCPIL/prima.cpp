@@ -490,6 +490,15 @@ struct common_params {
     int32_t n_sequences           =     1; // number of sequences to decode
     int32_t n_outputs_max         =     0; // max outputs in a batch (0 = n_batch)
     int32_t n_outputs_max_per_seq =     1; // max outputs per sequence
+
+    // distributed inference over layer windows (see src/llama-dist.h)
+    int32_t n_world               =     1; // number of ranks
+    int32_t rank                  =     0; // this process's rank, 0 = master
+    std::array<uint32_t, LLAMA_MAX_WORLD> n_layer_window = {}; // layers per rank, -lw "16,8"
+    std::string master_ip         = "127.0.0.1"; // address of the master rank
+    std::string next_node_ip      = "127.0.0.1"; // address of the next rank in the ring
+    uint32_t data_port            =  5555; // ring data port base (rank r uses base + r)
+    uint32_t signal_port          =  6666; // ring signal port base
     int32_t grp_attn_n            =     1; // group-attention factor
     int32_t grp_attn_w            =   512; // group-attention width
     int32_t n_print               =    -1; // print token count every n tokens (-1 = disabled)
