@@ -262,3 +262,35 @@ Chat template and parser:
 
 Testing:
 - [Slice model](skills/slice-model/SKILL.md) - build a small slice (few layers/experts) of a big HF model without downloading the full weights, to test conversion and inference
+
+---
+
+## Resource limits (mandatory, inherited from the research branch, 2026-12-26)
+
+Added after two emergency restarts caused by background PPL runs eating the
+host. These rules bind every Act/Build session on prima.cpp branches
+(including `research-v120`):
+
+- **CPU budget: max 12 threads across ALL concurrent processes.**
+  `make -j12` / `cmake --build -j12` max; `llama-* -t 12` absolute cap.
+  Real-model validation runs use `-t 8`; multi-rank validation: worker
+  `-t 2` + master `-t 6` (<= 8).
+- **`llama-perplexity` is FORBIDDEN in Build** unless the user explicitly
+  approves it in Plan. If approved: `-t 4` strictly, foreground, wrapped in
+  `timeout`, short corpus, NEVER backgrounded (no setsid/nohup/`&`), no
+  other heavy job running at the same time.
+- Long model runs: foreground with `timeout`, short prompts (<= 24 tokens),
+  one heavy process at a time; large models are read in place from
+  `/mnt/SLAVE/GGUF` (HDD, mmap) - never copy them, never warm them manually.
+- Before/after heavy runs: check for leftovers (`pgrep -x llama-cli`,
+  `pgrep -x llama-perplexity`, ...) and kill own stragglers; check `uptime`
+  load before starting anything heavy.
+- **Commit after every small step/stage** - an emergency restart must cost
+  minutes of work, not a whole session.
+- Layer-window validation = world1 vs windowed contexts bit-exact on greedy
+  short prompts; numeric PPL evidence is NOT part of the Build loop; greedy
+  flips at near-equal logits are the documented cross-version noise floor.
+- If something goes off-script - stop and report to Plan instead of
+  launching heavy diagnostics.
+- Migration context: see `docs/migration-v120.md`; the old mechanism is
+  frozen at tag `legacy-ac1bf78` and must not be rewritten, only ported.
