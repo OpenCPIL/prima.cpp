@@ -1521,9 +1521,15 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         common_set_adapter_lora(lctx, params.lora_adapters);
     }
 
-    // a dist worker's llama_process serves the ring - the dummy warmup run would consume real messages
-    // instead of the master's first chunk, so workers skip it
-    if (params.warmup && !(params.n_world > 1 && params.rank != 0)) {
+    // every rank runs the warmup decode locally (llama_set_dist_local) so that all memories end up
+    // in the same post-warmup state. otherwise the ring would see dummy chunks and the worker ranks
+    // would diverge in recurrent state from the master
+    const bool dist = params.n_world > 1;
+    if (dist) {
+        llama_set_dist_local(lctx, true);
+    }
+
+    if (params.warmup) {
         COM_TRC("%s", "warming up the model with an empty run - please wait ... (--no-warmup to disable)\n");
 
         std::vector<llama_token> tmp;
@@ -1564,6 +1570,10 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
 
         // reset samplers to reset RNG state after warmup to the seeded state
         res->reset_samplers();
+    }
+
+    if (dist) {
+        llama_set_dist_local(lctx, false);
     }
 
     return res;

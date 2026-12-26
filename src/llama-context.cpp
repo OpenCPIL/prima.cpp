@@ -1687,7 +1687,6 @@ size_t llama_context::get_sampled_probs_count(int32_t idx) {
     }
 }
 
-
 void llama_context::attach_threadpool(
            ggml_threadpool_t threadpool,
            ggml_threadpool_t threadpool_batch) {
@@ -2482,6 +2481,7 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
+
     if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !dist_local) {
         return decode_dist(batch_inp);
     }
@@ -5161,6 +5161,10 @@ void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool valu
     ctx->set_embeddings_layer_inp(lid, value);
 }
 
+void llama_set_dist_local(llama_context * ctx, bool value) {
+    ctx->dist_local = value;
+}
+
 void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
     ctx->set_nextn_layer_offset(offset);
 }
@@ -5289,7 +5293,7 @@ void llama_memory_clear(llama_memory_t mem, bool data) {
 
     mem->clear(data);
 
-    if (llama_context * mctx = llama_dist_master(mem)) {
+    if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_CLEAR;
         mctx->dist_queue_op(op);
@@ -5307,7 +5311,7 @@ bool llama_memory_seq_rm(
 
     const bool res = mem->seq_rm(seq_id, p0, p1);
 
-    if (llama_context * mctx = llama_dist_master(mem)) {
+    if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_RM;
         op.seq_id = seq_id;
@@ -5331,7 +5335,7 @@ void llama_memory_seq_cp(
 
     mem->seq_cp(seq_id_src, seq_id_dst, p0, p1);
 
-    if (llama_context * mctx = llama_dist_master(mem)) {
+    if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_CP;
         op.seq_id = seq_id_src;
@@ -5351,7 +5355,7 @@ void llama_memory_seq_keep(
 
     mem->seq_keep(seq_id);
 
-    if (llama_context * mctx = llama_dist_master(mem)) {
+    if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_KEEP;
         op.seq_id = seq_id;
@@ -5371,7 +5375,7 @@ void llama_memory_seq_add(
 
     mem->seq_add(seq_id, p0, p1, delta);
 
-    if (llama_context * mctx = llama_dist_master(mem)) {
+    if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_ADD;
         op.seq_id = seq_id;
@@ -5394,7 +5398,7 @@ void llama_memory_seq_div(
 
     mem->seq_div(seq_id, p0, p1, d);
 
-    if (llama_context * mctx = llama_dist_master(mem)) {
+    if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_DIV;
         op.seq_id = seq_id;
@@ -5572,7 +5576,10 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
             msg.logits[i] = tok.output ? 1 : 0;
 
             for (size_t j = 0; j < n_pos; ++j) {
-                msg.pos[j*len + i] = (int32_t) tok.pos[j];
+                // expand text rows to mrope sections [p, p, p, 0] before shipping: llama_batch_allocr
+                // applies this expansion only to rows with a token id, while ring stages feed the
+                // graph as embedding rows (id == LLAMA_TOKEN_NULL) - so the expansion must happen here
+                msg.pos[j*len + i] = (n_pos > 1 && j < 3) ? (int32_t) tok.pos[0] : (int32_t) tok.pos[j];
             }
         }
     };
@@ -5672,6 +5679,7 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
             }
 
             msg.hidden.assign(hid, hid + (size_t) msg.n_tokens*n_embd);
+
             msg.hello = 0;
 
             llama_dist_send(this, msg);
