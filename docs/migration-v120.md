@@ -62,7 +62,12 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
   turn it into an explicit window validation error.
 - known upstream quirk: `prune_shared` path deviates from the unpruned
   path (maxabs 0.2466 logits on E2B, greedy equal) - windows reproduce
-  the exact unpruned computation.
+  the exact unpruned computation (diagnosis in progress, see below)
+- upstream issue filed for the mrope embd-row position expansion
+  asymmetry: https://github.com/ggml-org/llama.cpp/issues/36020
+  (stock-API repro: maxabs 1.71 and greedy flip on Qwen3.5-0.8B when
+  text embeddings carry only the scalar position; our fill_msg expands
+  sections locally and can be dropped if upstream lands a fix)
 
 ## Port decisions (agreed)
 
