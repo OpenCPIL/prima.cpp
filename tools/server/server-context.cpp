@@ -1644,6 +1644,16 @@ private:
             params_base.cache_idle_slots = false;
         }
 
+        // distributed mode (world > 1): the slot prompt cache and the context checkpoints
+        // serialize llama_state_seq blobs of this rank's memory slice only; restoring them
+        // on the master would desync the ring (worker ranks hold different layers). keep the
+        // ranks consistent through decoded batches and broadcast memory ops alone
+        if (params_base.n_world > 1 && (params_base.cache_ram_mib != 0 || params_base.n_ctx_checkpoints > 0)) {
+            SRV_WRN("%s", "distributed mode (world > 1): prompt cache and checkpoints disabled\n");
+            params_base.cache_ram_mib = 0;
+            params_base.n_ctx_checkpoints = 0;
+        }
+
         if (params_base.cache_ram_mib != 0) {
             if (params_base.cache_ram_mib < 0) {
                 SRV_TRC("prompt cache is enabled, size limit: %s\n", "no limit");

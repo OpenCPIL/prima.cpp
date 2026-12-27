@@ -173,6 +173,18 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
    - rwkv6qwen2 stays unsupported: it is recurrent-state (rs) based and
      the window memory filters do not cover llama_memory_recurrent yet
      (guard aborts cleanly); same for the rest of the ~190 archs
+8. [done] heavy-model and server matrix on v120:
+   - qwen35 2B world2 (12,12) and world3 (8,8,8): byte-identical
+   - qwen35 4B (HDD) world2 (16,16, --fit off --no-warmup both sides):
+     byte-identical
+   - qwen35 9B (HDD) world2 via the AUTO-scheduler (no -lw): byte-identical
+   - llama-server dist: prompt cache and context checkpoints are now
+     explicitly disabled for n_world > 1 (their llama_state_seq blobs
+     cover only the local rank's slice; restoring them desynced the
+     ring); repeated-prompt and streaming phases are byte-identical,
+     the 4-way parallel phase checks semantics only - concurrent slot
+     scheduling is not byte-deterministic even for a plain server
+   - tiers: scripts/smoke/v120-server-extra.sh, v120-world2-cross-auto.sh
    - portable baseline build for the Celeron N3000 worker (GGML_NATIVE=OFF
      plus every GGML_* SIMD option off - NATIVE=OFF alone still emits
      AVX2/BMI2 code; SSE2-only llama-completion + libs deployed to
