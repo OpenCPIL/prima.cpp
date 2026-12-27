@@ -147,7 +147,32 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
      heuristic instead of the HiGHS LP over per-quant-type FLOPS tables;
      per-rank n_gpu_layers stays a CLI arg (-ngl), not negotiated; no
      dynamic topology rebuild / forwarder ranks / zero-layer ranks
-6. [done] cross-machine validation on srv1 (this commit):
+6. [done] cross-machine validation on srv1:
+   - portable baseline build for the Celeron N3000 worker (GGML_NATIVE=OFF
+     plus every GGML_* SIMD option off - NATIVE=OFF alone still emits
+     AVX2/BMI2 code; SSE2-only llama-completion + libs deployed to
+     /root/prima/v120 on 172.16.29.5)
+   - world2 cross (rank 1 on srv1, master here, qwen2.5-0.5b, -lw 12,12):
+     full 16-token stream identical to local world1; worker exits
+     gracefully on the signal ring when the master finishes
+   - world3 cross (rank 1 here, rank 2 on srv1, -lw 8,8,8): identical
+   - smoke tier scripts/smoke/v120-world2-cross.sh (ssh launch must use
+     a nested bash -c daemon so the connection closes; plain
+     setsid nohup keeps the ssh session open until the worker exits)
+7. [done] window coverage expansion + arch guard:
+   - llm_arch_supports_layer_window; contexts asking for an active window
+     on an unsupported arch abort with a clear message instead of
+     touching unallocated KV
+   - windowed builders added for qwen, qwen2moe, qwen3, qwen3moe
+     (qwen3 splits build_backbone: the prefix returns nullptr and the
+     graph ctor skips lm_head); bit-exact window vs world-1 on all
+     f16 fixtures and real Qwen3-0.6B k=14; tier
+     scripts/smoke/v120-window-archs.sh
+   - window-supported archs now: qwen, qwen2, qwen2moe, qwen3, qwen3moe,
+     qwen35, gemma3, gemma4
+   - rwkv6qwen2 stays unsupported: it is recurrent-state (rs) based and
+     the window memory filters do not cover llama_memory_recurrent yet
+     (guard aborts cleanly); same for the rest of the ~190 archs
    - portable baseline build for the Celeron N3000 worker (GGML_NATIVE=OFF
      plus every GGML_* SIMD option off - NATIVE=OFF alone still emits
      AVX2/BMI2 code; SSE2-only llama-completion + libs deployed to
