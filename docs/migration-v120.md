@@ -60,9 +60,17 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
 - gemma4 boundary rule: `k <= n_layer_kv_from_start - 2` (E2B <= 13,
   E4B <= 22), enforced today by the kv-cache reuse assert - port must
   turn it into an explicit window validation error.
-- known upstream quirk: `prune_shared` path deviates from the unpruned
-  path (maxabs 0.2466 logits on E2B, greedy equal) - windows reproduce
-  the exact unpruned computation (diagnosis in progress, see below)
+- upstream quirk diagnosed (not a logic bug, no issue filed): the
+  `prune_shared` path deviates from the unpruned one by maxabs 0.2466 in
+  E2B logits (greedy equal). row-level dumps show everything up to and
+  including kqv_out-15 is bit-identical; the first difference appears at
+  l_out-15 at the 1-ulp level (3.8e-6) - pruning feeds the shared layers
+  with n_rows=1 instead of n_tokens, and the repacked q4_K/q5_K mul_mat
+  kernels sum in a different order for different column counts. the
+  1-ulp seed then amplifies ~2x per shared layer into ~0.25 in logits.
+  batch-shape numerical invariance is not promised anywhere in
+  llama.cpp, so this is WAI, not a bug; windowed ranks compute the
+  unpruned path and match it bit-for-bit
 - upstream issue filed for the mrope embd-row position expansion
   asymmetry: https://github.com/ggml-org/llama.cpp/issues/36020
   (stock-API repro: maxabs 1.71 and greedy flip on Qwen3.5-0.8B when
