@@ -41,6 +41,8 @@ struct llama_cparams {
     std::string next_node_ip = "127.0.0.1";
     uint32_t data_port   = 5555;
     uint32_t signal_port = 6666;
+    bool dist_prefetch   = false; // madvise the next ring stage's weights while waiting on the ring
+    bool dist_force      = false; // additionally touch the pages (force readahead, upstream --force)
 
     float rope_freq_base;
     float rope_freq_scale;

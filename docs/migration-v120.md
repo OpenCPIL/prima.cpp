@@ -233,3 +233,10 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
      scheduler per stage with a synchronous ggml_backend_sched_graph_compute
      (process_ubatch_stage) - Q4 k=2 world2/world3 and the GPU-worker +
      CPU-master mix are bit-identical again
+11. [done] ring prefetch (master F4): llama_cparams dist_prefetch/dist_force,
+   --prefetch/--force flags, dist_prefetch_stage() madvises the merged mmap
+   ranges of the block the rank will run next at every ring wait (worker
+   outer loop, cyclic stage loop head, master pre-recv); --force additionally
+   faults sampled pages. tiers: v120-prefetch (bit-exact, log line checked);
+   Qwen3.5-4B long-prompt HDD runs stay bit-identical (timing neutral on a
+   single shared disk, as expected)

@@ -499,6 +499,8 @@ struct common_params {
     std::string next_node_ip      = "127.0.0.1"; // address of the next rank in the ring
     uint32_t data_port            =  5555; // ring data port base (rank r uses base + r)
     uint32_t signal_port          =  6666; // ring signal port base
+    bool    dist_prefetch         = false; // prefetch the next ring stage's weights (--prefetch)
+    bool    dist_force            = false; // additionally touch the pages (--force)
     int32_t grp_attn_n            =     1; // group-attention factor
     int32_t grp_attn_w            =   512; // group-attention width
     int32_t n_print               =    -1; // print token count every n tokens (-1 = disabled)

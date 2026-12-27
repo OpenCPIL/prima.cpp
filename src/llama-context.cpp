@@ -8,6 +8,9 @@
 #include "llama-io.h"
 #include "llama-memory.h"
 #include "llama-mmap.h"
+
+#include <sys/mman.h> // posix_madvise for the ring prefetch
+#include <unistd.h>
 #include "llama-model.h"
 #include "llama-moe-cache.h"
 #include "llama-ext.h"
@@ -275,6 +278,8 @@ llama_context::llama_context(
     }
     cparams.data_port   = params.data_port   != 0 ? params.data_port   : 5555;
     cparams.signal_port = params.signal_port != 0 ? params.signal_port : 6666;
+    cparams.dist_prefetch = params.dist_prefetch;
+    cparams.dist_force    = params.dist_force;
 
     std::copy(std::begin(params.n_layer_window), std::end(params.n_layer_window), cparams.n_layer_window.begin());
 
@@ -4981,6 +4986,8 @@ llama_context_params llama_context_default_params() {
         /*.next_node_ip                =*/ nullptr,
         /*.data_port                   =*/ 5555,
         /*.signal_port                 =*/ 6666,
+        /*.dist_prefetch               =*/ false,
+        /*.dist_force                  =*/ false,
     };
 
     return result;
@@ -5782,6 +5789,111 @@ void llama_context::extract_stage_hidden(const llm_graph_result * res, int32_t l
     }
 }
 
+// pipelined ring prefetch (upstream prima.cpp --prefetch/--force): while a rank waits for the next
+// ring message, hint the mmap-backed weights of the stage it is about to run into the page cache.
+// no-op when the weights were read privately (--mmap off: they are already resident) or off-ring
+void llama_context::dist_prefetch_stage(int32_t cc) {
+    if (!cparams.dist_prefetch || cparams.n_world <= 1) {
+        return;
+    }
+
+#if !defined(_WIN32)
+    const llama_dist_windows st = llama_dist_stage(cparams.rank, cparams.n_world, cparams.n_layer_window.data(), cc);
+
+    const auto maps = model.get_mappings();
+    if (maps.empty()) {
+        return;
+    }
+
+    const size_t page = sysconf(_SC_PAGESIZE);
+    const int32_t n_layer_tr = (int32_t) model.hparams.n_layer();
+
+    std::vector<std::pair<size_t, size_t>> segs;
+
+    auto add = [&](const ggml_tensor * t) {
+        if (t == nullptr || t->data == nullptr) {
+            return;
+        }
+
+        const size_t a = (size_t) t->data;
+        const size_t n = ggml_nbytes(t);
+
+        for (const auto & m : maps) {
+            const size_t b = (size_t) m.addr;
+            if (n > 0 && a >= b && a + n <= b + m.size) {
+                segs.emplace_back(a & ~(page - 1), (a + n + page - 1) & ~(page - 1));
+                return;
+            }
+        }
+    };
+
+    for (const auto & [name, t] : model.tensors_by_name) {
+        int bid = -1;
+        char sep = 0;
+
+        if (sscanf(name.c_str(), "blk.%d%c", &bid, &sep) >= 2 && sep == '.') {
+            if (bid >= st.lo && bid < st.hi) {
+                add(t);
+            }
+            continue;
+        }
+
+        const bool is_input  = name.rfind("token_embd.", 0) == 0;
+        const bool is_output = name.rfind("output.", 0) == 0 || name.rfind("output_norm.", 0) == 0;
+
+        if ((st.lo == 0 && is_input) || (st.hi >= n_layer_tr && is_output)) {
+            add(t);
+        }
+    }
+
+    std::sort(segs.begin(), segs.end());
+
+    size_t done = 0;
+
+    for (size_t i = 0; i < segs.size(); ++i) {
+        size_t lo = segs[i].first;
+        size_t hi = segs[i].second;
+
+        while (i + 1 < segs.size() && segs[i + 1].first <= hi) {
+            hi = std::max(hi, segs[++i].second);
+        }
+
+        for (const auto & m : maps) {
+            const size_t b = (size_t) m.addr;
+            const size_t e = b + m.size;
+
+            const size_t clo = std::max(lo, b);
+            const size_t chi = std::min(hi, e);
+
+            if (chi <= clo) {
+                continue;
+            }
+
+            posix_madvise((void *) clo, chi - clo, POSIX_MADV_WILLNEED);
+
+            if (cparams.dist_force) {
+                // fault the pages in (upstream --force): a sample per 4 pages keeps it cheap
+                volatile char * p = (volatile char *) clo;
+                const size_t len = chi - clo;
+
+                for (size_t off = 0; off < len; off += 4 * page) {
+                    (void) p[off];
+                }
+            }
+        }
+
+        ++done;
+    }
+
+    if (!dist_prefetch_logged) {
+        dist_prefetch_logged = true;
+
+        LLAMA_LOG_WARN("%s: prefetch rank %u block [%d, %d): %zu segments (force = %d)\n",
+                __func__, cparams.rank, st.lo, st.hi, done, (int) cparams.dist_force);
+    }
+#endif
+}
+
 // cyclic piped-ring (n_cycles > 1): the rank's stage block of this ubatch is computed once per
 // ring cycle; the memory context is applied only for the first stage (same positions, different
 // layers), every stage rebuilds its graph (window_lo/window_hi move), and the boundary hidden
@@ -5849,6 +5961,9 @@ llm_graph_result * llama_context::process_ubatch_cyclic(
     llm_graph_result * res = nullptr;
 
     for (int32_t cc = 0; cc < k; ++cc) {
+        // overlap the readahead of this stage's block with the ring wait
+        dist_prefetch_stage(cc);
+
         const llama_dist_windows st = llama_dist_stage(rank, cparams.n_world, cparams.n_layer_window.data(), cc);
 
         cparams.window_lo = st.lo;
@@ -6052,6 +6167,9 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
         while (true) {
             llama_dist_msg msg;
 
+            // overlap the readahead with the ring wait (k == 1: one block per rank)
+            dist_prefetch_stage(0);
+
             if (!llama_dist_recv(this, msg)) {
                 break;
             }
@@ -6172,6 +6290,8 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
             msg.stage = 0;
 
             llama_dist_send(this, msg);
+
+            dist_prefetch_stage(0); // own tail block, overlapped with the ring round-trip
 
             llama_dist_msg rep;
 

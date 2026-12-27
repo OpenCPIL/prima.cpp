@@ -1749,6 +1749,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_SIGNAL_PORT"));
     add_opt(common_arg(
+        {"--prefetch"},
+        string_format("prefetch the next ring stage's weights during the wait (default: %s)", params.dist_prefetch ? "true" : "false"),
+        [](common_params & params) {
+            params.dist_prefetch = true;
+        }
+    ).set_env("LLAMA_ARG_PREFETCH").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--force"},
+        string_format("with --prefetch, fault the prefetched pages in (default: %s)", params.dist_force ? "true" : "false"),
+        [](common_params & params) {
+            params.dist_force = true;
+        }
+    ).set_env("LLAMA_ARG_FORCE").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"--keep"}, "N",
         string_format("number of tokens to keep from the initial prompt (default: %d, -1 = all)", params.n_keep),
         [](common_params & params, int value) {

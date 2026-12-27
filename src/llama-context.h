@@ -179,6 +179,11 @@ struct llama_context {
     // copy the boundary hidden rows of a stage graph to the host (send buffer)
     void extract_stage_hidden(const llm_graph_result * res, int32_t lid, int64_t n_tokens, std::vector<float> & dst);
 
+    // ring prefetch (llama_cparams dist_prefetch): madvise the mmap pages of the given cycle block
+    void dist_prefetch_stage(int32_t cc);
+
+    bool dist_prefetch_logged = false;
+
     zmq::context_t * dist_zctx     = nullptr;
     zmq::socket_t  * dist_send     = nullptr;
     zmq::socket_t  * dist_recv     = nullptr;

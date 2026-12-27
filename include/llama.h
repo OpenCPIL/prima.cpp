@@ -478,6 +478,13 @@ extern "C" {
         const char * next_node_ip;  // NULL -> "127.0.0.1"
         uint32_t data_port;         // rank r binds data_port + r      (default 5555)
         uint32_t signal_port;       // rank r binds signal_port + r    (default 6666)
+
+        // pipelined ring prefetch (upstream prima.cpp --prefetch/--force): while a rank waits for
+        // the next ring message, hint (madvise WILLNEED) the mmap pages of its next stage block,
+        // and optionally touch them (force) to defeat lazy readahead heuristics. requires mmap
+        // loading; a no-op for --mmap off and single-rank contexts
+        bool dist_prefetch;
+        bool dist_force;
     };
 
     struct llama_model_tensor_override {
