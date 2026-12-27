@@ -631,6 +631,20 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_layer      (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_layer_nextn(const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_layer_swa  (const struct llama_model * model);
+
+    // -1 if every layer owns its KV cache; otherwise the first layer that reads a shared KV cache
+    LLAMA_API int32_t llama_model_n_layer_kv_from_start(const struct llama_model * model);
+
+    // benchmark a context by decoding single tokens and return tokens/sec (0 on failure).
+    // used by the distributed auto-scheduler before the real windowed contexts are created
+    LLAMA_API double llama_profile_decode_tps(struct llama_context * ctx, int32_t n_prefill, int32_t n_measure);
+
+    // distributed auto-scheduler: exchange per-rank decode speeds over the ring (before creating
+    // the windowed context), compute contiguous per-rank layer counts on the master honoring the
+    // shared-KV window rule, and fill cparams->n_layer_window on every rank. requires libzmq
+    LLAMA_API void llama_dist_negotiate_windows(const struct llama_model * model,
+                                                struct llama_context_params * cparams,
+                                                double tps);
     LLAMA_API int32_t llama_model_n_head       (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head_kv    (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_swa        (const struct llama_model * model);

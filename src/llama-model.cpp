@@ -3806,6 +3806,12 @@ int32_t llama_model_n_layer_swa(const llama_model * model) {
     return n_layer_swa;
 }
 
+int32_t llama_model_n_layer_kv_from_start(const llama_model * model) {
+    return model->hparams.n_layer_kv_from_start;
+}
+
+
+
 llama_dflash_variant llama_model_dflash_variant(const llama_model * model) {
     const auto * dflash = dynamic_cast<const llama_model_dflash *>(model);
     if (dflash == nullptr) {

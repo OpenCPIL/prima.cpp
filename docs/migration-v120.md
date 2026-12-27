@@ -124,7 +124,26 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
    - the old llama.cpp-upstream stale worktree file
      ggml/src/ggml-vulkan-shaders.hpp (untracked leftover of the legacy
      branch) blocked the new Vulkan build; moved aside to /tmp
-   - known gaps (follow-ups, not regressions): auto-scheduler from the
-     legacy branch not ported (-lw manual only); cyclic/repeating windows
-     not supported; llama-server worker mode not wired (llama-completion
-     tier only); cross-machine multi-slot dist (single seq per row asserted)
+   - known gaps (follow-ups, not regressions): cyclic/repeating windows
+     from the legacy branch not supported; cross-machine dist not yet
+     re-validated on v120 (see step 6 below)
+4. [done] llama-server worker rank + multi-seq ring (774b140):
+   - decode_dist carries arbitrary per-row sequence sets (flattened
+     n_seq_id/seq_id), llama-server -np 2 world2 answers both slots
+     through the ring identically to single-process (scripts/smoke/
+     v120-server-local.sh)
+   - llama_dist_stop + ZMQ_LINGER=0: SIGINT/SIGTERM and llama_free no
+     longer hang the worker serve loop (1s shutdown)
+5. [done] auto-scheduler over windows (this commit): when n_world > 1 and
+   -lw is omitted, each rank benchmarks decode tps on a temporary
+   non-window context (llama_profile_decode_tps), reports over a
+   one-shot ring (data_port+64/128), the master splits n_layer
+   proportional to speed (largest remainder, master absorbs rounding)
+   and broadcasts the table. shared-KV models (gemma4) force the whole
+   shared region into the master tail (prefix split capped at
+   n_layer_kv_from_start - 2). validated: world2/world3 qwen2 and
+   world2 gemma4-E2B auto == manual -lw outputs
+   - differences vs the legacy scheduler (accepted): proportional
+     heuristic instead of the HiGHS LP over per-quant-type FLOPS tables;
+     per-rank n_gpu_layers stays a CLI arg (-ngl), not negotiated; no
+     dynamic topology rebuild / forwarder ranks / zero-layer ranks

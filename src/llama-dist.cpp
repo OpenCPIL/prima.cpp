@@ -13,6 +13,8 @@
 #include "llama-cparams.h"
 
 #include <cstring>
+#include <numeric>
+#include <algorithm>
 
 bool llama_dist_compute_windows(
         const uint32_t * n_layer_window, uint32_t n_world, int32_t n_layer,
@@ -313,6 +315,153 @@ void llama_dist_free(llama_context * ctx) {
     ctx->dist_zctx     = nullptr;
 }
 
+
+//
+// auto-scheduler negotiation (before the windowed contexts exist)
+//
+// ports: reports flow downstream->upstream on data_port+64+r, assignments flow
+// master->workers on data_port+128+r. one-shot sockets, linger 0, closed at exit
+//
+void llama_dist_negotiate_windows(const llama_model * model, llama_context_params * cparams, double tps) {
+    const uint32_t world = cparams->n_world;
+    const uint32_t rank  = cparams->rank;
+
+    if (world <= 1) {
+        return;
+    }
+
+    const int32_t n_layer   = llama_model_n_layer(model);
+    const int32_t from_start = llama_model_n_layer_kv_from_start(model);
+
+    GGML_ASSERT(world <= LLAMA_MAX_WORLD);
+    GGML_ASSERT((uint32_t) n_layer >= world && "auto-schedule: more ranks than layers");
+
+    zmq::context_t zctx(1);
+
+    auto report_port  = [&](uint32_t r) { return "tcp://*:" + std::to_string(cparams->data_port + 64 + r); };
+    auto assign_port  = [&](uint32_t r) { return "tcp://*:" + std::to_string(cparams->data_port + 128 + r); };
+    auto assign_peer  = [&](uint32_t r) { return "tcp://" + std::string(cparams->next_node_ip) + ":" + std::to_string(cparams->data_port + 128 + r); };
+
+    std::vector<double> speed(world, 0.0);
+    std::vector<uint32_t> lw(LLAMA_MAX_WORLD, 0);
+
+    if (rank == 0) {
+        zmq::socket_t pull(zctx, zmq::socket_type::pull);
+        pull.set(zmq::sockopt::linger, 0);
+        pull.bind(report_port(0));
+
+        speed[0] = tps;
+        for (uint32_t i = 1; i < world; ++i) {
+            zmq::message_t m;
+            if (!pull.recv(m, zmq::recv_flags::none)) {
+                GGML_ABORT("%s: lost contact with rank %u during speed collection", __func__, i);
+            }
+            GGML_ASSERT(m.size() == 2*sizeof(uint32_t) + sizeof(double)); // padded rank, tps
+            uint32_t r; double s;
+            std::memcpy(&r, m.data(), sizeof(r));
+            std::memcpy(&s, (char *) m.data() + 2*sizeof(uint32_t), sizeof(s));
+            GGML_ASSERT(r < world);
+            speed[r] = s;
+        }
+
+        // partition: proportional to measured decode speed. models with shared KV
+        // (gemma3n/gemma4) need the whole shared region inside the last window (master
+        // tail), so the non-master ranks split only the [0, prefix) plain layers
+        double total = 0.0;
+        for (uint32_t i = 0; i < world; ++i) {
+            if (speed[i] <= 0.0) { GGML_ABORT("%s: rank %u reported invalid speed", __func__, i); }
+            total += speed[i];
+        }
+
+        const int32_t prefix_cap = from_start >= 0 && from_start < n_layer
+            ? std::max(1, (int) from_start - 2)
+            : n_layer;
+
+        if (prefix_cap < n_layer) {
+            if ((uint32_t) prefix_cap < world - 1) {
+                GGML_ABORT("%s: shared-KV model has only %d splittable layers for %u ranks", __func__, prefix_cap, world);
+            }
+            double s_pre = 0.0;
+            for (uint32_t i = 1; i < world; ++i) {
+                s_pre += speed[i];
+            }
+            // layers outside the master tail, proportional; then the tail takes the rest
+            int32_t assigned = 0;
+            for (uint32_t i = 1; i + 1 < world; ++i) {
+                lw[i] = std::max<uint32_t>(1, (uint32_t) std::llround((double) prefix_cap * speed[i] / s_pre));
+                assigned += lw[i];
+            }
+            lw[world - 1] = prefix_cap - assigned; // start of the master tail
+            lw[0] = n_layer - prefix_cap;          // master owns the shared region + head
+        } else {
+            // largest remainder proportional split; the master absorbs the rounding
+            uint32_t used = 0;
+            for (uint32_t i = 1; i < world; ++i) {
+                double ideal = (double) n_layer * speed[i] / total;
+                lw[i] = std::max<uint32_t>(1, (uint32_t) std::floor(ideal));
+                used += lw[i];
+            }
+            if (used >= (uint32_t) n_layer) {
+                GGML_ABORT("%s: degenerate partition", __func__);
+            }
+            lw[0] = n_layer - used;
+        }
+
+        uint32_t check = std::accumulate(lw.begin(), lw.begin() + world, 0u);
+        GGML_ASSERT((int32_t) check == n_layer);
+
+        // broadcast the full table to rank 1, which forwards it along the ring.
+        // linger so a peer that is still binding its PULL does not lose the message
+        zmq::socket_t push(zctx, zmq::socket_type::push);
+        push.set(zmq::sockopt::linger, 5000);
+        push.connect(assign_peer(1));
+        push.send(zmq::buffer(lw), zmq::send_flags::none);
+    } else {
+        zmq::socket_t push_rep(zctx, zmq::socket_type::push);
+        zmq::socket_t pull_assign(zctx, zmq::socket_type::pull);
+
+        pull_assign.set(zmq::sockopt::linger, 0);
+
+        pull_assign.bind(assign_port(rank));
+
+        speed[rank] = tps;
+
+        // every rank knows master_ip: report directly to the master.
+        // linger 5s: the master may still be binding its collect socket
+        push_rep.set(zmq::sockopt::linger, 5000);
+        push_rep.connect("tcp://" + std::string(cparams->master_ip) + ":" + std::to_string(cparams->data_port + 64));
+
+        struct report { uint32_t rank; uint32_t pad; double tps; } own = { rank, 0, tps };
+        push_rep.send(zmq::buffer(&own, sizeof(own)), zmq::send_flags::none);
+
+        // wait for the assignment table
+        zmq::message_t m;
+        if (!pull_assign.recv(m, zmq::recv_flags::none) || m.size() < sizeof(uint32_t) * world) {
+            GGML_ABORT("%s: rank %u failed to receive the window assignment", __func__, rank);
+        }
+        std::memcpy(lw.data(), m.data(), sizeof(uint32_t) * world);
+
+        if (rank + 1 < world) {
+            zmq::socket_t push_assign(zctx, zmq::socket_type::push);
+            push_assign.set(zmq::sockopt::linger, 5000);
+            push_assign.connect(assign_peer(rank + 1));
+            push_assign.send(zmq::buffer(lw), zmq::send_flags::none);
+        }
+    }
+
+    for (uint32_t i = 0; i < world; ++i) {
+        cparams->n_layer_window[i] = lw[i];
+    }
+
+    LLAMA_LOG_INFO("%s: rank %u of %u -> window = %u layers (speed %.1f t/s), full table:",
+            __func__, rank, world, lw[rank], speed[rank]);
+    for (uint32_t i = 0; i < world; ++i) {
+        LLAMA_LOG_INFO(" %u", lw[i]);
+    }
+    LLAMA_LOG_INFO("\n");
+}
+
+
 #else // LLAMA_USE_ZMQ
 
 static void llama_dist_no_zmq(const char * func) {
@@ -321,6 +470,7 @@ static void llama_dist_no_zmq(const char * func) {
 }
 
 void llama_dist_init(llama_context * ctx) { llama_dist_no_zmq(__func__); }
+void llama_dist_negotiate_windows(const llama_model *, llama_context_params *, double) { llama_dist_no_zmq(__func__); }
 void llama_dist_free(llama_context * ctx) { if (ctx->get_cparams().n_world > 1) llama_dist_no_zmq(__func__); }
 void llama_dist_send(llama_context * ctx, const llama_dist_msg &) { llama_dist_no_zmq(__func__); }
 bool llama_dist_recv(llama_context * ctx, llama_dist_msg &) { llama_dist_no_zmq(__func__); return false; }

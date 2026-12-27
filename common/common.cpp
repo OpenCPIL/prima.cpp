@@ -1403,6 +1403,34 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         cparams.n_samplers = pimpl->samplers_seq_config.size();
     }
 
+    // distributed auto-schedule: with world > 1 and no -lw, measure this rank on a
+    // temporary full context and negotiate the layer table over the ring before the
+    // real windowed context is created
+    if (cparams.n_world > 1 && params.n_layer_window[0] == 0) {
+        COM_INF("%s: auto-scheduling (world %d, rank %d): profiling this device ...\n",
+                __func__, cparams.n_world, cparams.rank);
+
+        llama_context_params tmp = cparams;
+        tmp.n_world = 1;
+        tmp.rank    = 0;
+        std::fill(std::begin(tmp.n_layer_window), std::end(tmp.n_layer_window), (uint32_t) 0);
+        tmp.n_ctx = std::min<uint32_t>(tmp.n_ctx, 512);
+
+        llama_context * pctx = llama_init_from_model(model, tmp);
+        const double tps = pctx ? llama_profile_decode_tps(pctx, 8, 24) : 0.0;
+        if (pctx) {
+            llama_free(pctx);
+        }
+        if (tps <= 0.0) {
+            COM_ERR("%s: auto-schedule: device profiling failed\n", __func__);
+            return;
+        }
+
+        llama_dist_negotiate_windows(model, &cparams, tps);
+        std::copy(std::begin(cparams.n_layer_window), std::end(cparams.n_layer_window),
+                  params.n_layer_window.begin());
+    }
+
     llama_context * lctx = llama_init_from_model(model, cparams);
     if (lctx == NULL) {
         COM_ERR("failed to create context with model '%s'\n", params.model.path.c_str());

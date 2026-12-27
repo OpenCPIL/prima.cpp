@@ -5165,6 +5165,78 @@ void llama_set_dist_local(llama_context * ctx, bool value) {
     ctx->dist_local = value;
 }
 
+double llama_profile_decode_tps(llama_context * ctx, int32_t n_prefill, int32_t n_measure) {
+    if (!ctx || n_prefill < 1 || n_measure < 1) {
+        return 0.0;
+    }
+
+    const llama_model & model = ctx->get_model();
+    const int32_t n_vocab = llama_vocab_n_tokens(&model.vocab);
+    const llama_token id = n_vocab > 100 ? 100 : 1;
+    const int32_t n_ctx = llama_n_ctx(ctx);
+
+    if (n_prefill + n_measure + 1 > n_ctx) {
+        n_measure = std::max(1, n_ctx - n_prefill - 1);
+    }
+
+    auto make_row = [&](llama_pos pos, bool output) {
+        llama_batch b = {};
+        b.n_tokens = 1;
+        b.token = (llama_token *) malloc(sizeof(llama_token));
+        b.pos = (llama_pos *) malloc(sizeof(llama_pos));
+        b.n_seq_id = (int32_t *) malloc(sizeof(int32_t));
+        b.seq_id = (llama_seq_id **) malloc(sizeof(llama_seq_id *));
+        b.logits = (int8_t *) malloc(sizeof(int8_t));
+        b.token[0] = id;
+        b.pos[0] = pos;
+        b.n_seq_id[0] = 1;
+        b.seq_id[0] = (llama_seq_id *) malloc(sizeof(llama_seq_id));
+        b.seq_id[0][0] = 0;
+        b.logits[0] = output ? 1 : 0;
+        return b;
+    };
+
+    // prime the cache with a multi-token prefill
+    {
+        const int32_t len = n_prefill;
+        llama_batch b = {};
+        b.n_tokens = len;
+        b.token = (llama_token *) calloc(len, sizeof(llama_token));
+        b.pos = (llama_pos *) calloc(len, sizeof(llama_pos));
+        b.n_seq_id = (int32_t *) calloc(len, sizeof(int32_t));
+        b.seq_id = (llama_seq_id **) calloc(len, sizeof(llama_seq_id *));
+        b.logits = (int8_t *) calloc(len, sizeof(int8_t));
+        for (int32_t i = 0; i < len; ++i) {
+            b.token[i] = id;
+            b.pos[i] = i;
+            b.n_seq_id[i] = 1;
+            b.seq_id[i] = (llama_seq_id *) calloc(1, sizeof(llama_seq_id));
+            b.logits[i] = (i == len - 1) ? 1 : 0;
+        }
+        const int rc = llama_decode(ctx, b);
+        for (int32_t i = 0; i < len; ++i) {
+            free(b.seq_id[i]);
+        }
+        free(b.token); free(b.pos); free(b.n_seq_id); free(b.seq_id); free(b.logits);
+        if (rc != 0) {
+            return 0.0;
+        }
+    }
+
+    const int64_t t0 = ggml_time_us();
+    for (int32_t i = 0; i < n_measure; ++i) {
+        llama_batch b = make_row(n_prefill + i, false);
+        const int rc = llama_decode(ctx, b);
+        free(b.token); free(b.pos); free(b.n_seq_id); free(b.seq_id[0]); free(b.seq_id); free(b.logits);
+        if (rc != 0) {
+            return 0.0;
+        }
+    }
+    const int64_t t1 = ggml_time_us();
+
+    return t1 > t0 ? (double) n_measure * 1e6 / (double) (t1 - t0) : 0.0;
+}
+
 void llama_dist_stop(llama_context * ctx) {
     ctx->dist_stop.store(true);
 }
