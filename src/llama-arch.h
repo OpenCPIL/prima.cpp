@@ -1065,4 +1065,7 @@ bool llm_arch_is_diffusion      (const llm_arch & arch);
 bool llm_arch_supports_sm_tensor(const llm_arch & arch);
 bool llm_arch_supports_rs_rollback(const llm_arch & arch);
 bool llm_arch_supports_mixed_batch(const llm_arch & arch);
+
+// architectures whose graph builders honor llama_cparams window_lo/window_hi
+bool llm_arch_supports_layer_window(const llm_arch & arch);
 bool llm_arch_mmid_down_bf16(const llm_arch & arch);

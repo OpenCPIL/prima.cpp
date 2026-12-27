@@ -1594,6 +1594,22 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
     }
 }
 
+bool llm_arch_supports_layer_window(const llm_arch & arch) {
+    switch (arch) {
+        case LLM_ARCH_QWEN:
+        case LLM_ARCH_QWEN2:
+        case LLM_ARCH_QWEN2MOE:
+        case LLM_ARCH_QWEN3:
+        case LLM_ARCH_QWEN3MOE:
+        case LLM_ARCH_QWEN35:
+        case LLM_ARCH_GEMMA3:
+        case LLM_ARCH_GEMMA4:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
     switch (arch) {
         case LLM_ARCH_APERTUS:

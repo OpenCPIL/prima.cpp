@@ -324,6 +324,15 @@ llama_context::llama_context(
         }
     }
 
+    // layer-window: only builders listed in llm_arch_supports_layer_window honor window_lo/window_hi.
+    // for others the graph would touch layers whose memory was never allocated
+    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && hparams.n_layer() > 0 &&
+        (cparams.window_lo > 0 || cparams.window_hi < (int32_t) hparams.n_layer()) &&
+        !llm_arch_supports_layer_window(model.arch)) {
+        GGML_ABORT("%s: layer-window [%d, %d) is not supported for architecture '%s'\n",
+                __func__, cparams.window_lo, cparams.window_hi, llm_arch_name(model.arch));
+    }
+
     cparams.n_ctx            = params.n_ctx           == 0    ? hparams.n_ctx_train           : params.n_ctx;
     cparams.rope_freq_base   = params.rope_freq_base  == 0.0f ? hparams.rope_freq_base_train  : params.rope_freq_base;
     cparams.rope_freq_scale  = params.rope_freq_scale == 0.0f ? hparams.rope_freq_scale_train : params.rope_freq_scale;
