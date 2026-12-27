@@ -997,6 +997,12 @@ struct llm_graph_params {
             return false;
         }
 
+        // layer-window / cyclic ring: the graph nodes depend on the active window, a different
+        //   stage of the ring must never reuse the previous graph
+        if (cparams.window_lo != other.cparams.window_lo || cparams.window_hi != other.cparams.window_hi) {
+            return false;
+        }
+
         return
             cparams.embeddings              == other.cparams.embeddings              &&
             cparams.embeddings_nextn        == other.cparams.embeddings_nextn        &&

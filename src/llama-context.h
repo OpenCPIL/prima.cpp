@@ -142,6 +142,17 @@ struct llama_context {
 
     int decode_dist(const llama_batch_ext & batch_inp);
 
+    // cyclic piped-ring (n_cycles > 1): compute the rank's k stage blocks of one ubatch with
+    // the ring I/O interleaved - one memory apply for the chunk, one graph per stage
+    llm_graph_result * process_ubatch_cyclic(
+                const llama_ubatch & ubatch,
+                    llm_graph_type   gtype,
+            llama_memory_context_i * mctx,
+                       ggml_status & ret);
+
+    // copy the boundary hidden rows of a stage graph to the host (send buffer)
+    void extract_stage_hidden(const llm_graph_result * res, int32_t lid, int64_t n_tokens, std::vector<float> & dst);
+
     zmq::context_t * dist_zctx     = nullptr;
     zmq::socket_t  * dist_send     = nullptr;
     zmq::socket_t  * dist_recv     = nullptr;
@@ -151,6 +162,10 @@ struct llama_context {
     bool dist_local      = false; // internal decode, do not re-enter the dist path
     std::atomic<bool> dist_stop{ false }; // async stop request for the worker serve loop
     bool dist_hello_done = false;
+
+    // cyclic piped-ring state, valid inside decode_dist while the chunk is being decoded
+    const llama_dist_msg * dist_msg_cur = nullptr; // this chunk's meta message (re-sent per stage)
+    size_t dist_n_tokens_prev = 0;                 // row offset of the current ubatch in the chunk
 
     std::vector<llama_dist_msg::op> dist_ops_pending;
 
@@ -187,7 +202,8 @@ struct llama_context {
                 const llama_ubatch & ubatch,
                     llm_graph_type   gtype,
             llama_memory_context_i * mctx,
-                       ggml_status & ret);
+                       ggml_status & ret,
+                       bool apply_mem = true);
 
     int encode(const llama_batch_ext & batch_inp);
     int decode(const llama_batch_ext & batch_inp);

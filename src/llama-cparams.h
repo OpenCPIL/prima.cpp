@@ -26,8 +26,11 @@ struct llama_cparams {
 
     // layer-window: build only layers [window_lo, window_hi) in this context.
     // window_hi < 0 means n_layer. Windows must cover the whole model.
+    // for world > 1 this is the window of the ring cycle being decoded (cparams.n_cycles),
+    //   the full owned set is the same block in every cycle - see llama_dist_owned()
     int32_t  window_lo = 0;
     int32_t  window_hi = -1;
+    int32_t  n_cycles  = 1;
 
     // distributed inference (world > 1): the window above is derived from these
     //   fields by llama_dist_windows() at context construction

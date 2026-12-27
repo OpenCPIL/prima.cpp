@@ -282,22 +282,30 @@ llama_context::llama_context(
         GGML_ASSERT(cparams.rank < cparams.n_world && "rank must be smaller than n_world");
 
         llama_dist_windows wins[LLAMA_MAX_WORLD];
+        int32_t n_cycles = 1;
 
         if (!llama_dist_compute_windows(cparams.n_layer_window.data(), cparams.n_world,
-                                        (int32_t) hparams.n_layer(), wins)) {
+                                        (int32_t) hparams.n_layer(), wins, &n_cycles)) {
             GGML_ABORT("could not compute the distributed layer windows");
         }
 
+        cparams.n_cycles  = n_cycles;
         cparams.window_lo = wins[cparams.rank].lo;
         cparams.window_hi = wins[cparams.rank].hi;
 
-        // worker ranks stream the boundary hidden state of their last computed layer to the ring
-        if (cparams.rank != 0) {
-            cparams.embeddings_layer_inp[cparams.window_hi] = true;
+        // every ring stage streams out its boundary hidden state (except the final layer,
+        //   which ends on the master and turns into logits there)
+        for (int32_t c = 0; c < n_cycles; ++c) {
+            const llama_dist_windows st = llama_dist_stage(cparams.rank, cparams.n_world,
+                                                           cparams.n_layer_window.data(), c);
+
+            if (st.hi < (int32_t) hparams.n_layer()) {
+                cparams.embeddings_layer_inp[st.hi] = true;
+            }
         }
 
-        LLAMA_LOG_INFO("%s: dist rank = %u of %u, window = [%d, %d)\n",
-                __func__, cparams.rank, cparams.n_world, cparams.window_lo, cparams.window_hi);
+        LLAMA_LOG_INFO("%s: dist rank = %u of %u, cycles = %d, window[0] = [%d, %d)\n",
+                __func__, cparams.rank, cparams.n_world, n_cycles, cparams.window_lo, cparams.window_hi);
     }
 
     if (cparams.window_hi < 0) {
@@ -307,18 +315,22 @@ llama_context::llama_context(
         GGML_ASSERT(cparams.window_lo >= 0 && cparams.window_lo < cparams.window_hi && cparams.window_hi <= (int32_t) hparams.n_layer());
     }
 
-    // layer-window: with shared KV (gemma3n/gemma4), every windowed layer must find its KV source
-    //   inside the same window, else the memory cannot map the reuse (for gemma4 this means
-    //   window_lo <= n_layer_kv_from_start - 2 for a suffix starting at the shared block)
+    // layer-window: with shared KV (gemma3n/gemma4), every owned layer must find its KV source
+    //   in the same owned set, else the memory cannot map the reuse (for gemma4 this means
+    //   the window must include the shared block it reads from)
     if (hparams.n_layer() > 0 && hparams.n_layer_kv_from_start >= 0 &&
-        (cparams.window_lo > 0 || cparams.window_hi < (int32_t) hparams.n_layer())) {
-        for (uint32_t il = (uint32_t) cparams.window_lo; il < (uint32_t) cparams.window_hi; ++il) {
+        (cparams.window_lo > 0 || cparams.window_hi < (int32_t) hparams.n_layer() || cparams.n_cycles > 1)) {
+        for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+            if (!llama_cparams_owns_layer(cparams, (int32_t) il, (int32_t) hparams.n_layer())) {
+                continue;
+            }
+
             if (!hparams.has_kv(il)) {
                 const int32_t il_src = (int32_t) hparams.kv_source(il);
 
-                if (il_src < cparams.window_lo || il_src >= cparams.window_hi) {
-                    GGML_ABORT("%s: layer-window [%d, %d) keeps layer %d but its KV source layer %d is outside the window\n",
-                            __func__, cparams.window_lo, cparams.window_hi, (int) il, il_src);
+                if (!llama_cparams_owns_layer(cparams, il_src, (int32_t) hparams.n_layer())) {
+                    GGML_ABORT("%s: layer-window keeps layer %u but its KV source layer %d is not owned by this rank\n",
+                            __func__, il, il_src);
                 }
             }
         }
@@ -2148,8 +2160,8 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
-llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
-    if (mctx && !mctx->apply()) {
+llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret, bool apply_mem) {
+    if (mctx && apply_mem && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
         ret = GGML_STATUS_FAILED;
         return nullptr;
@@ -2743,7 +2755,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         ggml_status status;
 
-        const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
+        const llm_graph_result * res;
+
+        if (dist_msg_cur != nullptr && cparams.n_world > 1 && cparams.n_cycles > 1) {
+            // cyclic piped-ring: all stage blocks of this ubatch, ring I/O in between
+            dist_n_tokens_prev = n_tokens_prev;
+            res = process_ubatch_cyclic(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
+        } else {
+            res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
+        }
 
         if (!res) {
             // the last ubatch failed or was aborted -> remove all positions of that ubatch from the memory module
@@ -3173,7 +3193,8 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
         }
         ggml_tensor * t = res->get_layer_inp((int) il);
         if (!t) {
-            GGML_ABORT("layer input tensor not found");
+            // cyclic ring windows: this graph is a stage that does not reach layer il
+            continue;
         }
 
         const size_t nbytes = ggml_nbytes(t);
@@ -5635,6 +5656,161 @@ static bool llama_dist_arch_dual(const llama_model & model) {
     return model.arch == LLM_ARCH_GEMMA4 || model.arch == LLM_ARCH_GEMMA4_ASSISTANT;
 }
 
+void llama_context::extract_stage_hidden(const llm_graph_result * res, int32_t lid, int64_t n_tokens, std::vector<float> & dst) {
+    ggml_tensor * t = res->get_layer_inp(lid);
+    GGML_ASSERT(t != nullptr && "cyclic stage boundary tensor is null");
+
+    const int64_t n_embd = model.hparams.n_embd;
+    GGML_ASSERT((int64_t) ggml_nelements(t) == n_tokens*n_embd && "cyclic stage boundary rows do not match");
+
+    ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched.get(), t);
+    GGML_ASSERT(backend != nullptr);
+
+    dst.resize((size_t) (n_tokens*n_embd));
+    ggml_backend_tensor_get(t, dst.data(), 0, dst.size()*sizeof(float));
+
+    // stage-boundary trace for cyclic ring debugging (V120_CYCDUMP=/prefix)
+    const char * dbg = getenv("V120_CYCDUMP");
+    if (dbg) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s-r%u-l%d.bin", dbg, cparams.rank, lid);
+        FILE * f = fopen(path, "ab");
+        if (f) {
+            fwrite(dst.data(), sizeof(float), dst.size(), f);
+            fclose(f);
+        }
+    }
+}
+
+// cyclic piped-ring (n_cycles > 1): the rank's stage block of this ubatch is computed once per
+// ring cycle; the memory context is applied only for the first stage (same positions, different
+// layers), every stage rebuilds its graph (window_lo/window_hi move), and the boundary hidden
+// states travel the ring between the stages:
+//
+//   cycle c: rank1 -> rank2 -> ... -> rank(n-1) -> rank0(master)
+//   the master's cycle c output wraps back to rank1 as the input of cycle c+1
+//
+// the meta fields of the in-flight chunk (dist_msg_cur) ride along every message so any stage
+// can rebuild the batch view; ops/hello are consumed with the first message in decode_dist
+llm_graph_result * llama_context::process_ubatch_cyclic(
+        const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
+    const uint32_t rank     = cparams.rank;
+    const int32_t  k        = cparams.n_cycles;
+    const bool     master   = rank == 0;
+    const bool     dual     = llama_dist_arch_dual(model);
+    const size_t   n_rows   = ubatch.n_tokens;
+    const int32_t  n_embd   = (int32_t) model.hparams.n_embd;
+    const size_t   prev_off = dist_n_tokens_prev;
+
+    const llama_dist_msg * msg_in = dist_msg_cur;
+
+    llama_dist_msg fwd = *msg_in;
+    fwd.hello = 0;
+    fwd.ops.clear();
+
+    const int32_t n_outputs_batch = n_outputs;
+
+    llm_graph_result * res = nullptr;
+
+    for (int32_t cc = 0; cc < k; ++cc) {
+        const llama_dist_windows st = llama_dist_stage(rank, cparams.n_world, cparams.n_layer_window.data(), cc);
+
+        cparams.window_lo = st.lo;
+        cparams.window_hi = st.hi;
+
+        // rows for this stage: token ids only where the stage starts at layer 0 (rank 1, cycle 0),
+        // hidden rows otherwise; dual arches keep the token ids next to the hidden (PLE)
+        llama_ubatch u = ubatch;
+
+        const bool tokens_in = !master && cc == 0 && st.lo == 0;
+
+        std::vector<float> rep_hidden;
+
+        if (master) {
+            llama_dist_msg rep;
+
+            if (!llama_dist_recv(this, rep) || rep.hidden.size() != n_rows*(size_t) n_embd) {
+                LLAMA_LOG_ERROR("%s: master lost the ring or got a bad hidden size at cycle %d\n", __func__, cc);
+                ret = GGML_STATUS_FAILED;
+                return nullptr;
+            }
+
+            rep_hidden = std::move(rep.hidden);
+
+            if (!dual) {
+                u.token = nullptr;
+            }
+
+            u.embd = rep_hidden.data();
+        } else if (!tokens_in) {
+            float * src;
+            size_t  src_size;
+
+            if (cc == 0) {
+                // the stage-0 input arrived with the chunk meta (empty for rank 1's tokens)
+                GGML_ASSERT(msg_in->hidden.size() == (msg_in->n_tokens - prev_off)*(size_t) n_embd ||
+                            msg_in->hidden.size() == msg_in->n_tokens*(size_t) n_embd);
+
+                const size_t off = msg_in->hidden.size() == msg_in->n_tokens*(size_t) n_embd ? prev_off : 0;
+
+                src      = const_cast<float *>(msg_in->hidden.data() + off*n_embd);
+                src_size = msg_in->hidden.size() - off*n_embd;
+            } else {
+                llama_dist_msg rep;
+
+                if (!llama_dist_recv(this, rep) || rep.hidden.size() != n_rows*(size_t) n_embd) {
+                    LLAMA_LOG_ERROR("%s: rank %u lost the ring or got a bad hidden size at cycle %d\n",
+                            __func__, rank, cc);
+                    ret = GGML_STATUS_FAILED;
+                    return nullptr;
+                }
+
+                rep_hidden = std::move(rep.hidden);
+
+                src      = rep_hidden.data();
+                src_size = rep_hidden.size();
+            }
+
+            if (src_size != n_rows*(size_t) n_embd) {
+                LLAMA_LOG_ERROR("%s: rank %u stage input rows %zu != ubatch rows %zu\n",
+                        __func__, rank, src_size/sizeof(float)/n_embd, n_rows);
+                ret = GGML_STATUS_FAILED;
+                return nullptr;
+            }
+
+            if (!dual) {
+                u.token = nullptr;
+            }
+
+            u.embd = src;
+        }
+
+        // only the last stage of the master carries logits; every other graph stops at its
+        //   boundary hidden state, exactly like the worker stages
+        n_outputs = cc + 1 < k ? 0 : n_outputs_batch;
+
+        res = process_ubatch(u, gtype, mctx, ret, /* apply_mem = */ cc == 0);
+        if (res == nullptr) {
+            n_outputs = n_outputs_batch;
+            return nullptr;
+        }
+
+        if (master && cc + 1 == k) {
+            break; // final logits stage, nothing to forward
+        }
+
+        extract_stage_hidden(res, st.hi, n_rows, fwd.hidden);
+
+        fwd.stage = cc + (master ? 1 : 0);
+
+        llama_dist_send(this, fwd);
+    }
+
+    n_outputs = n_outputs_batch;
+
+    return res;
+}
+
 int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
     const uint32_t n_world = cparams.n_world;
     const uint32_t rank    = cparams.rank;
@@ -5693,7 +5869,9 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
         std::vector<int32_t>     seq_offs; // prefix sums into msg.seq_id
     };
 
-    auto make_batch = [&](dist_batch & db, llama_dist_msg & msg, float * hidden) {
+    // emit_logits: on the master only the final ring cycle computes logits, intermediate
+    //   cycles stop at their boundary hidden state exactly like the workers do
+    auto make_batch = [&](dist_batch & db, llama_dist_msg & msg, float * hidden, bool emit_logits = true) {
         const size_t len = msg.n_tokens;
 
         db.ptrs.resize(len);
@@ -5718,9 +5896,9 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
 
         b.seq_id = db.ptrs.data();
 
-        // only the master tail produces logits. prefix windows skip the out-ids crop, but
-        // zero flags also keep n_outputs == 0 in the reserve
-        b.logits = rank == 0 ? msg.logits.data() : db.no_logits.data();
+        // only the master tail of the final cycle produces logits. prefix windows skip the
+        // out-ids crop, but zero flags also keep n_outputs == 0 in the reserve
+        b.logits = (rank == 0 && emit_logits) ? msg.logits.data() : db.no_logits.data();
     };
 
     dist_local = true;
@@ -5742,11 +5920,20 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
                 GGML_ASSERT(msg.n_ubatch == (int32_t) cparams.n_ubatch && "n_ubatch mismatch between ranks");
                 GGML_ASSERT(msg.n_layer == (int32_t) model.hparams.n_layer() && "model mismatch between ranks");
                 GGML_ASSERT(msg.n_embd == n_embd && "model mismatch between ranks");
+                GGML_ASSERT(msg.cycles == cparams.n_cycles && "n_cycles mismatch between ranks");
             }
 
             apply_ops(msg);
 
-            const bool first_stage = cparams.window_lo == 0;
+            GGML_ASSERT(msg.stage >= 0 && msg.stage < cparams.n_cycles && "ring cycle out of range");
+
+            // cyclic piped-ring: this message drives the rank's block of ring cycle msg.stage
+            const llama_dist_windows st = llama_dist_stage(rank, n_world, cparams.n_layer_window.data(), msg.stage);
+
+            cparams.window_lo = st.lo;
+            cparams.window_hi = st.hi;
+
+            const bool first_stage = st.lo == 0;
 
             if (!first_stage) {
                 GGML_ASSERT(msg.hidden.size() == (size_t) msg.n_tokens*n_embd && "hidden rows do not match");
@@ -5756,16 +5943,29 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
 
             make_batch(db, msg, first_stage ? nullptr : msg.hidden.data());
 
+            if (cparams.n_cycles > 1) {
+                // stage-0 window for balloc/reserve; the cycle walk runs inside decode()
+                dist_msg_cur = &msg;
+            }
+
             rc = decode(db.b);
+
+            dist_msg_cur = nullptr;
+
             if (rc != 0) {
                 LLAMA_LOG_ERROR("%s: rank %u decode failed, rc = %d\n", __func__, rank, rc);
                 break;
             }
 
-            float * hid = llama_get_embeddings_layer_inp(this, (uint32_t) cparams.window_hi);
+            if (cparams.n_cycles > 1) {
+                // every stage boundary was already forwarded by process_ubatch_cyclic
+                continue;
+            }
+
+            float * hid = llama_get_embeddings_layer_inp(this, (uint32_t) st.hi);
             if (hid == nullptr) {
                 LLAMA_LOG_ERROR("%s: rank %u has no boundary hidden state at layer %d\n",
-                        __func__, rank, cparams.window_hi);
+                        __func__, rank, st.hi);
                 rc = -1;
                 break;
             }
@@ -5783,7 +5983,8 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
         return rc;
     }
 
-    // master: one ring round-trip per n_ubatch chunk, then decode the tail locally
+    // master: per ubatch chunk the ring is walked n_cycles times (cyclic piped-ring), the
+    //   master decodes its block at the end of every cycle and keeps the logits for the last
     const size_t n_rows = batch_inp.tokens.size();
     const size_t n_ub   = cparams.n_ubatch;
 
@@ -5797,7 +5998,8 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
         msg.ops = dist_ops_pending;
         dist_ops_pending.clear();
 
-        msg.chunk = (int32_t) (off / n_ub);
+        msg.chunk  = (int32_t) (off / n_ub);
+        msg.cycles = cparams.n_cycles;
 
         if (!dist_hello_done) {
             msg.hello    = 1;
@@ -5811,29 +6013,63 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
             dist_hello_done = true;
         }
 
-        llama_dist_send(this, msg);
-
-        llama_dist_msg rep;
-
-        if (!llama_dist_recv(this, rep)) {
-            LLAMA_LOG_ERROR("%s: ring disconnected while waiting for hidden state\n", __func__);
-            rc = -1;
-            break;
-        }
-
-        if (rep.hidden.size() != len*(size_t) n_embd) {
-            LLAMA_LOG_ERROR("%s: bad hidden size %zu, expected %zu\n", __func__, rep.hidden.size(), len*(size_t) n_embd);
-            rc = -1;
-            break;
-        }
-
         dist_batch db;
 
-        make_batch(db, msg, rep.hidden.data());
+        if (cparams.n_cycles > 1) {
+            // one ring message per chunk: mixed-sequence chunks would split into several ubatches
+            //   and the stage walk needs all rows in one shot (server -np + cycles comes later)
+            for (size_t i = 1; i < msg.seq_id.size(); ++i) {
+                if (msg.seq_id[i] != msg.seq_id[0]) {
+                    GGML_ABORT("%s: cyclic ring (n_cycles > 1) requires single-sequence chunks\n", __func__);
+                }
+            }
+        }
 
-        rc = decode(db.b);
-        if (rc != 0) {
-            break;
+        if (cparams.n_cycles == 1) {
+            msg.stage = 0;
+
+            llama_dist_send(this, msg);
+
+            llama_dist_msg rep;
+
+            if (!llama_dist_recv(this, rep)) {
+                LLAMA_LOG_ERROR("%s: ring disconnected while waiting for hidden state\n", __func__);
+                rc = -1;
+                break;
+            }
+
+            if (rep.hidden.size() != len*(size_t) n_embd) {
+                LLAMA_LOG_ERROR("%s: bad hidden size %zu, expected %zu\n", __func__, rep.hidden.size(), len*(size_t) n_embd);
+                rc = -1;
+                break;
+            }
+
+            // the stage-0 window (== the only window when k == 1) was set in the ctor
+            make_batch(db, msg, rep.hidden.data());
+
+            rc = decode(db.b);
+            if (rc != 0) {
+                break;
+            }
+        } else {
+            // cyclic piped-ring: the meta message starts cycle 0 on rank 1, the rest of the
+            // ring walk (recv/compute/send per stage) happens inside decode() - see
+            // process_ubatch_cyclic(), which needs this chunk's meta for the re-sends
+            msg.stage  = 0;
+            msg.hidden.clear();
+
+            llama_dist_send(this, msg);
+
+            make_batch(db, msg, nullptr);
+
+            dist_msg_cur = &msg;
+
+            rc = decode(db.b);
+
+            dist_msg_cur = nullptr;
+            if (rc != 0) {
+                break;
+            }
         }
     }
 

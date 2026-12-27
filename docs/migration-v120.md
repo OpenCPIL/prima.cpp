@@ -196,3 +196,24 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
    - smoke tier scripts/smoke/v120-world2-cross.sh (ssh launch must use
      a nested bash -c daemon so the connection closes; plain
      setsid nohup keeps the ssh session open until the worker exits)
+
+9. [done] cyclic piped-ring (master -k semantics) in decode_dist:
+   - n_layer_window is now a per-cycle block: S = sum(w) must divide n_layer,
+     k = n_layer / S cycles per token; rank r owns the same-offset block in
+     every cycle (llama_dist_owned / llama_dist_stage match master's
+     this_layer_is_mine / map_layer_to_local_id 1:1, see the mapping checks)
+   - one llama_decode per chunk; inside it process_ubatch_cyclic runs the k
+     stage graphs of the current rank interleaved with ring I/O; memory is
+     applied once per ubatch (process_ubatch apply_mem flag), so all cycles
+     share one set of KV cells; graph reuse refuses across windows
+     (llm_graph_params::allow_reuse compares window_lo/hi); set_outputs and
+     extract_layer_inputs tolerate enabled boundaries that a stage graph
+     does not contain
+   - stage-0 export of the master feeds rank 1 for the next cycle; ops/hello
+     ride the first message of the chunk only; hello checks n_cycles
+   - cyclic chunks are single-ubatch (mixed-slot server batches abort with a
+     clear message; multi-ubatch cyclic rings come with stage 8)
+   - tiers: v120-cycles (fixtures k=2/3/4/6/12, uneven (8,4), world3 k=2/4;
+     FULL=1 adds Llama-3.2-1B k=2/4 and Qwen3.5-2B k=2 - bit-identical);
+     all older tiers (world2/3, auto, hetero-Vulkan, server-local/extra,
+     qwen35, gemma4, window-archs) re-run green

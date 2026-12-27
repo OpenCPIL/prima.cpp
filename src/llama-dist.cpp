@@ -16,39 +16,108 @@
 #include <numeric>
 #include <algorithm>
 
+// number of layers in one ring cycle: sum(n_layer_window). idle ranks (w = 0) are tolerated here;
+// llama_dist_compute_windows rejects them, the scheduler decides which ranks stay active
+static uint32_t dist_cycle_size(const uint32_t * n_layer_window, uint32_t n_world) {
+    uint32_t sum = 0;
+    for (uint32_t r = 0; r < n_world; ++r) {
+        sum += n_layer_window[r];
+    }
+    return sum;
+}
+
 bool llama_dist_compute_windows(
         const uint32_t * n_layer_window, uint32_t n_world, int32_t n_layer,
-        llama_dist_windows * out) {
+        llama_dist_windows * out, int32_t * n_cycles_out) {
     if (n_world <= 1) {
         return false;
     }
 
     GGML_ASSERT(n_layer_window != nullptr && out != nullptr);
 
-    uint32_t sum = 0;
     for (uint32_t r = 0; r < n_world; ++r) {
-        sum += n_layer_window[r];
+        if (n_layer_window[r] == 0) {
+            LLAMA_LOG_ERROR("%s: rank %u has n_layer_window = 0 - every active rank needs at least one"
+                            " layer (idle ranks are created by the scheduler's device removal, F6)\n", __func__, r);
+            GGML_ABORT("invalid layer window");
+        }
     }
 
-    if (sum != (uint32_t) n_layer) {
-        LLAMA_LOG_ERROR("%s: sum(n_layer_window) = %u but the model has %d layers - repeating cyclic"
-                        " windows of the legacy llama-dist are not supported on this branch\n",
-                        __func__, sum, n_layer);
+    const uint32_t cycle = dist_cycle_size(n_layer_window, n_world);
+
+    if (n_layer <= 0 || (uint32_t) n_layer % cycle != 0) {
+        LLAMA_LOG_ERROR("%s: sum(n_layer_window) = %u but the model has %d layers - the cycle size must"
+                        " divide n_layer (cyclic piped-ring layout, n_layer = k * sum(w))\n",
+                        __func__, cycle, n_layer);
         GGML_ABORT("invalid layer window");
     }
 
     // the walk starts at rank 1, so rank 0 (master) receives the last slice + the output head
-    uint32_t cursor = 0;
     for (uint32_t k = 1; k <= n_world; ++k) {
-        const uint32_t r = k % n_world;
+        const llama_dist_windows st = llama_dist_stage(k % n_world, n_world, n_layer_window, 0);
 
-        out[r].lo = (int32_t) cursor;
-        out[r].hi = (int32_t) (cursor + n_layer_window[r]);
+        out[k % n_world] = st;
+    }
 
-        cursor += n_layer_window[r];
+    if (n_cycles_out) {
+        *n_cycles_out = (int32_t) ((uint32_t) n_layer / cycle);
     }
 
     return true;
+}
+
+llama_dist_windows llama_dist_stage(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_window, int32_t cycle) {
+    const uint32_t S = dist_cycle_size(n_layer_window, n_world);
+
+    // offset of the rank's block inside the cycle (walk order: 1, 2, ..., n_world-1, 0)
+    uint32_t prefix = 0;
+    for (uint32_t k = 1; k < n_world; ++k) {
+        const uint32_t r = k % n_world;
+        if (r == rank) {
+            break;
+        }
+        prefix += n_layer_window[r];
+    }
+
+    llama_dist_windows res;
+    res.lo = (int32_t) (cycle * S + prefix);
+    res.hi = res.lo + (int32_t) n_layer_window[rank];
+
+    return res;
+}
+
+bool llama_dist_owned(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_window, int32_t n_layer, int32_t il) {
+    if (n_world <= 1 || il < 0 || il >= n_layer) {
+        return n_world <= 1;
+    }
+
+    const uint32_t S = dist_cycle_size(n_layer_window, n_world);
+    if ((uint32_t) n_layer % S != 0) {
+        return false;
+    }
+
+    const uint32_t pos = (uint32_t) il % S;
+
+    uint32_t cum = 0;
+    for (uint32_t k = 1; k <= n_world; ++k) {
+        const uint32_t r = k % n_world;
+        cum += n_layer_window[r];
+        if (pos < cum) {
+            return r == rank;
+        }
+    }
+
+    return false;
+}
+
+bool llama_cparams_owns_layer(const llama_cparams & cparams, int32_t il, int32_t n_layer) {
+    if (cparams.n_world > 1) {
+        return llama_dist_owned(cparams.rank, cparams.n_world, cparams.n_layer_window.data(), n_layer, il);
+    }
+
+    const int32_t hi = cparams.window_hi < 0 ? n_layer : cparams.window_hi;
+
+    return il >= cparams.window_lo && il < hi;
 }
 
 #ifdef LLAMA_USE_ZMQ
@@ -182,10 +251,11 @@ void llama_dist_send(llama_context * ctx, const llama_dist_msg & msg) {
 
     if (msg.hello) {
         add_kv(msgs, "hello", &msg.hello, sizeof(msg.hello));
-        add_vec(msgs, "hello_params", { msg.n_ctx, msg.n_batch, msg.n_ubatch, msg.n_layer, msg.n_embd, msg.world });
+        add_vec(msgs, "hello_params", { msg.n_ctx, msg.n_batch, msg.n_ubatch, msg.n_layer, msg.n_embd, msg.world, msg.cycles });
     }
 
     add_kv(msgs, "chunk", &msg.chunk, sizeof(msg.chunk));
+    add_kv(msgs, "stage", &msg.stage, sizeof(msg.stage));
 
     send_frames(*ctx->dist_send, msgs);
 }
@@ -258,6 +328,7 @@ bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
             else if (key == "n_seq_id") { vec_from(msg.n_seq_id, data); }
             else if (key == "seq_id")   { vec_from(msg.seq_id, data); }
             else if (key == "chunk")    { msg.chunk = u32_from(data); }
+            else if (key == "stage")    { msg.stage = u32_from(data); }
             else if (key == "logits") {
                 msg.logits.resize(data.size());
                 std::memcpy(msg.logits.data(), data.data(), data.size());
@@ -272,8 +343,8 @@ bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
             }
             else if (key == "hello") { msg.hello = 1; }
             else if (key == "hello_params") {
-                GGML_ASSERT(data.size() == 6 * sizeof(int32_t));
-                int32_t p[6];
+                GGML_ASSERT(data.size() == 7 * sizeof(int32_t));
+                int32_t p[7];
                 std::memcpy(p, data.data(), sizeof(p));
                 msg.n_ctx    = p[0];
                 msg.n_batch  = p[1];
@@ -281,6 +352,7 @@ bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
                 msg.n_layer  = p[3];
                 msg.n_embd   = p[4];
                 msg.world    = p[5];
+                msg.cycles   = p[6];
             }
         }
 

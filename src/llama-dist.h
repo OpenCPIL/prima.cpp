@@ -22,11 +22,26 @@ struct llama_dist_windows {
     int32_t hi;
 };
 
-// derive all rank windows from cparams.n_layer_window (indexed by rank, walk starts at rank 1).
-// requires sum(n_layer_window) == n_layer; cyclic legacy layouts abort with an error.
+// cyclic layer ownership (piped-ring): S = sum(n_layer_window) is the cycle size and the model
+// must have n_layer = k*S layers. within every cycle the walk starts at rank 1, so rank 0 (master)
+// holds the last block of each cycle and the output head. rank r owns block w[r] in every cycle c,
+// i.e. layers [c*S + prefix(r), c*S + prefix(r) + w[r])
+//
+// out gets the rank windows of cycle 0 (contiguous layout when k == 1); n_cycles_out receives k.
 // returns false when n_world <= 1
 bool llama_dist_compute_windows(const uint32_t * n_layer_window, uint32_t n_world, int32_t n_layer,
-                                llama_dist_windows * out /* [n_world] */);
+                                llama_dist_windows * out /* [n_world] */, int32_t * n_cycles_out = nullptr);
+
+// window (stage) of a rank in a given cycle
+llama_dist_windows llama_dist_stage(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_window, int32_t cycle);
+
+// true when the layer belongs to the rank under the cyclic layout above
+bool llama_dist_owned(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_window, int32_t n_layer, int32_t il);
+
+// ownership check using a full cparams: distributed ranks use the cyclic layout, single-rank
+// contexts keep the plain [window_lo, window_hi) range
+struct llama_cparams;
+bool llama_cparams_owns_layer(const llama_cparams & cparams, int32_t il, int32_t n_layer);
 
 // one wire message per ubatch (or a bare control message)
 struct llama_dist_msg {
@@ -69,6 +84,8 @@ struct llama_dist_msg {
     int32_t  n_embd = 0;
     int32_t  world = 0;
     int32_t  chunk = 0;   // ubatch index within the current llama_decode call
+    int32_t  stage = 0;   // ring cycle (0..n_cycles-1) of this message
+    int32_t  cycles = 0;  // n_cycles, checked in the hello handshake
 
     uint8_t  stop = 0;    // graceful shutdown, forwarded along the ring
 };

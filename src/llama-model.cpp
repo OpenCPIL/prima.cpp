@@ -18,6 +18,7 @@
 #include "llama-memory-hybrid-iswa.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
+#include "llama-dist.h" // llama_cparams_owns_layer (layer-window / cyclic ring ownership)
 
 #include "llama.h"
 #include "models/models.h"
@@ -3512,23 +3513,23 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         }
                     }
 
-                    // layer-window: the context owns only layers [window_lo, window_hi);
-                    // restrict both memories to the owned layers (skipped for MTP contexts)
+                    // layer-window: the context owns only the cyclic stage blocks (world > 1)
+                    //   or the [window_lo, window_hi) range; restrict both memories accordingly
                     const bool win_active =
                         !mtp_on_hybrid_qwen && !mtp_on_hybrid_nemotron &&
-                        (cparams.window_lo > 0 || cparams.window_hi < (int32_t) hparams.n_layer());
+                        (cparams.window_lo > 0 || cparams.window_hi < (int32_t) hparams.n_layer() || cparams.n_cycles > 1);
 
                     if (win_active) {
-                        const int32_t win_lo = cparams.window_lo;
-                        const int32_t win_hi = cparams.window_hi;
+                        const llama_cparams cp_win = cparams;
+                        const int32_t n_layer_w    = (int32_t) hparams.n_layer();
                         const auto base_attn = filter_attn;
                         const auto base_recr = filter_recr;
 
-                        filter_attn = [this, win_lo, win_hi, base_attn](int32_t il) {
-                            return il >= win_lo && il < win_hi && (base_attn ? base_attn(il) : !hparams.is_recr(il));
+                        filter_attn = [this, cp_win, n_layer_w, base_attn](int32_t il) {
+                            return llama_cparams_owns_layer(cp_win, il, n_layer_w) && (base_attn ? base_attn(il) : !hparams.is_recr(il));
                         };
-                        filter_recr = [this, win_lo, win_hi, base_recr](int32_t il) {
-                            return il >= win_lo && il < win_hi && (base_recr ? base_recr(il) : hparams.is_recr(il));
+                        filter_recr = [this, cp_win, n_layer_w, base_recr](int32_t il) {
+                            return llama_cparams_owns_layer(cp_win, il, n_layer_w) && (base_recr ? base_recr(il) : hparams.is_recr(il));
                         };
                     }
 
@@ -3621,14 +3622,15 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     }
 
                     // layer-window: allocate KV only for the layers this context owns
+                    //   (cyclic stage blocks in distributed mode, a plain range otherwise)
                     if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !mtp_on_hybrid_qwen && !mtp_on_hybrid_nemotron &&
-                        (cparams.window_lo > 0 || cparams.window_hi < (int32_t) hparams.n_layer())) {
-                        const int32_t win_lo = cparams.window_lo;
-                        const int32_t win_hi = cparams.window_hi;
+                        (cparams.window_lo > 0 || cparams.window_hi < (int32_t) hparams.n_layer() || cparams.n_cycles > 1)) {
+                        const llama_cparams cp_win = cparams;
+                        const int32_t       n_layer_w = (int32_t) hparams.n_layer();
                         const auto    base   = filter;
 
-                        filter = [win_lo, win_hi, base](int32_t il) {
-                            return il >= win_lo && il < win_hi && (!base || base(il));
+                        filter = [cp_win, n_layer_w, base](int32_t il) {
+                            return llama_cparams_owns_layer(cp_win, il, n_layer_w) && (!base || base(il));
                         };
                     }
 

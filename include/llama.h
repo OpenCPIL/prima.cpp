@@ -452,11 +452,15 @@ extern "C" {
         // workers are the same binaries started with a different --rank; their llama_decode
         // serves the ring until stopped. requires a build with libzmq (see src/CMakeLists.txt)
         //
-        // n_layer_window is indexed by rank, the layer walk starts at rank 1:
-        //   -lw "16,8" world 2, 24 layers: rank 1 owns [0, 8), master rank 0 owns [8, 24)
-        // the sum must equal n_layer (one contiguous window per rank). repeating/cyclic
-        // windows of the legacy llama-dist (tag legacy-ac1bf78) are not supported yet.
-        // all-zero n_layer_window is only valid with n_world == 1
+        // n_layer_window is indexed by rank, the layer walk starts at rank 1. cyclic
+        // piped-ring layout (like upstream prima.cpp): with S = sum(n_layer_window) the
+        // model must have n_layer = k * S layers; rank r owns the block w[r] at the same
+        // offset in every cycle, and one token walks the ring k times:
+        //   -lw "16,8" world 2, 24 layers: k = 1: rank 1 owns [0, 8), master rank 0 owns [8, 24)
+        //   -lw "6,6"  world 2, 24 layers: k = 2: rank 1 owns [0, 6) and [12, 18),
+        //   master rank 0 owns [6, 12) and [18, 24) plus the output head
+        // n_cycles is informational here: it is derived as n_layer / S and validated during
+        // the ring handshake. all-zero n_layer_window is only valid with n_world == 1
         uint32_t n_world;
         uint32_t rank;
         uint32_t n_layer_window[LLAMA_MAX_WORLD];
