@@ -1596,6 +1596,7 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
 
 bool llm_arch_supports_layer_window(const llm_arch & arch) {
     switch (arch) {
+        case LLM_ARCH_LLAMA:
         case LLM_ARCH_QWEN:
         case LLM_ARCH_QWEN2:
         case LLM_ARCH_QWEN2MOE:
