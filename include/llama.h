@@ -1233,6 +1233,9 @@ extern "C" {
     // distributed: while true, llama_decode bypasses the rank ring and decodes locally (warmup/probe runs)
     LLAMA_API void llama_set_dist_local(struct llama_context * ctx, bool value);
 
+    // distributed: request a worker rank blocked in llama_process to return (for signal handlers)
+    LLAMA_API void llama_dist_stop(struct llama_context * ctx);
+
     // Get the input embeddings of a specific layer, mirroring llama_get_embeddings()
     LLAMA_API float * llama_get_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid);
 

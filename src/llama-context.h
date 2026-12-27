@@ -14,6 +14,7 @@
 #include "ggml-opt.h"
 
 #include <array>
+#include <atomic>
 #include <map>
 #include <vector>
 
@@ -148,6 +149,7 @@ struct llama_context {
     zmq::socket_t  * dist_sig_send = nullptr;
 
     bool dist_local      = false; // internal decode, do not re-enter the dist path
+    std::atomic<bool> dist_stop{ false }; // async stop request for the worker serve loop
     bool dist_hello_done = false;
 
     std::vector<llama_dist_msg::op> dist_ops_pending;

@@ -5165,6 +5165,10 @@ void llama_set_dist_local(llama_context * ctx, bool value) {
     ctx->dist_local = value;
 }
 
+void llama_dist_stop(llama_context * ctx) {
+    ctx->dist_stop.store(true);
+}
+
 void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
     ctx->set_nextn_layer_offset(offset);
 }
@@ -5562,17 +5566,18 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
         msg.n_tokens = (uint32_t) len;
         msg.tokens.resize(len);
         msg.pos.resize(n_pos*len);
-        msg.n_seq_id.assign(len, 1);
-        msg.seq_id.resize(len);
+        msg.n_seq_id.resize(len);
+        msg.seq_id.clear();
         msg.logits.resize(len);
 
         for (size_t i = 0; i < len; ++i) {
             const auto & tok = batch_inp.tokens[off + i];
 
-            GGML_ASSERT(tok.seq_ids.size() == 1 && "distributed decode requires a single sequence per row");
-
             msg.tokens[i] = (int32_t) tok.id;
-            msg.seq_id[i] = (int32_t) *tok.seq_ids.begin();
+            msg.n_seq_id[i] = (int32_t) tok.seq_ids.size();
+            for (const llama_seq_id sid : tok.seq_ids) {
+                msg.seq_id.push_back((int32_t) sid);
+            }
             msg.logits[i] = tok.output ? 1 : 0;
 
             for (size_t j = 0; j < n_pos; ++j) {
@@ -5604,6 +5609,7 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
         llama_batch              b = {};
         std::vector<llama_seq_id *> ptrs;
         std::vector<int8_t>      no_logits;
+        std::vector<int32_t>     seq_offs; // prefix sums into msg.seq_id
     };
 
     auto make_batch = [&](dist_batch & db, llama_dist_msg & msg, float * hidden) {
@@ -5611,6 +5617,7 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
 
         db.ptrs.resize(len);
         db.no_logits.assign(len, 0);
+        db.seq_offs.resize(len);
 
         llama_batch & b = db.b;
 
@@ -5620,9 +5627,13 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
         b.pos      = msg.pos.data();
         b.n_seq_id = msg.n_seq_id.data();
 
+        int32_t off = 0;
         for (size_t i = 0; i < len; ++i) {
-            db.ptrs[i] = &msg.seq_id[i];
+            db.seq_offs[i] = off;
+            db.ptrs[i] = (llama_seq_id *) &msg.seq_id[off];
+            off += msg.n_seq_id[i];
         }
+        GGML_ASSERT((size_t) off == msg.seq_id.size());
 
         b.seq_id = db.ptrs.data();
 

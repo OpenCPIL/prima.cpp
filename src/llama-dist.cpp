@@ -71,6 +71,12 @@ void llama_dist_init(llama_context * ctx) {
     ctx->dist_recv     = new zmq::socket_t(*ctx->dist_zctx, zmq::socket_type::pull);
     ctx->dist_sig_recv = new zmq::socket_t(*ctx->dist_zctx, zmq::socket_type::pull);
 
+    // never block close(): a peer that is gone (worker started without a master, or the
+    // master exited first) would otherwise hang ~llama_context on unresolved connections
+    for (zmq::socket_t * s : { ctx->dist_send, ctx->dist_recv, ctx->dist_sig_recv }) {
+        s->set(zmq::sockopt::linger, 0);
+    }
+
     const uint32_t rank      = cparams.rank;
     const uint32_t n_world   = cparams.n_world;
     const uint32_t next_rank = (rank + 1) % n_world;
@@ -87,6 +93,7 @@ void llama_dist_init(llama_context * ctx) {
         // for the signal ring each sender also needs a plain push socket. the data ring's
         // send socket cannot be reused because stop must overtake a full data pipe
         ctx->dist_sig_send = new zmq::socket_t(*ctx->dist_zctx, zmq::socket_type::push);
+        ctx->dist_sig_send->set(zmq::sockopt::linger, 0);
         ctx->dist_sig_send->connect(sig_send_ep);
 
         ctx->dist_send->connect(send_endp);
@@ -206,6 +213,10 @@ bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
             zmq::poll(items, 2, std::chrono::milliseconds(500));
         } catch (const zmq::error_t &) {
             return false; // context terminated
+        }
+
+        if (ctx->dist_stop.load()) {
+            return false; // stop requested (e.g. signal handler in the app)
         }
 
         if (items[1].revents & ZMQ_POLLIN) {

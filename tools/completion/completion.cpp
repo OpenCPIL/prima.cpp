@@ -157,11 +157,7 @@ int llama_completion(int argc, char ** argv) {
         LOG_INF("%s: distributed worker rank %d of %d - serving the ring\n",
                 __func__, params.rank, params.n_world);
 
-        llama_batch_ext * batch = llama_batch_ext_init(ctx);
-
-        llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
-        llama_batch_ext_free(batch);
-
+        common_dist_serve_worker(ctx);
         return 0;
     }
 

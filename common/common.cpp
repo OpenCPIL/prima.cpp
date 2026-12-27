@@ -18,7 +18,10 @@
 #include <cinttypes>
 #include <climits>
 #include <cmath>
+#include <atomic>
 #include <chrono>
+#include <csignal>
+#include <thread>
 #include <cstdarg>
 #include <cstring>
 #include <ctime>
@@ -1580,6 +1583,41 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
 }
 
 common_init_result::~common_init_result() = default;
+
+void common_dist_serve_worker(llama_context * ctx, bool handle_signals) {
+    static std::atomic<bool> g_stop{ false };
+    g_stop.store(false);
+
+    auto handler = [](int) { g_stop.store(true); };
+
+    void (*prev_int)(int)  = nullptr;
+    void (*prev_term)(int) = nullptr;
+
+    if (handle_signals) {
+        prev_int  = std::signal(SIGINT, handler);
+        prev_term = std::signal(SIGTERM, handler);
+    }
+
+    std::thread waiter([&g_stop, ctx] {
+        while (!g_stop.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        llama_dist_stop(ctx);
+    });
+
+    llama_batch_ext * batch = llama_batch_ext_init(ctx);
+
+    llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+    llama_batch_ext_free(batch);
+
+    g_stop.store(true);
+    waiter.join();
+
+    if (handle_signals) {
+        std::signal(SIGINT, prev_int);
+        std::signal(SIGTERM, prev_term);
+    }
+}
 
 std::string common_get_model_endpoint() {
     std::string endpoint = common_get_env("MODEL_ENDPOINT");

@@ -1071,6 +1071,8 @@ struct llama_model * common_model_load(const std::vector<std::string> & paths, c
 void common_set_adapter_lora(struct llama_context * ctx, std::vector<common_adapter_lora_info> & lora);
 
 // model endpoint from env
+void common_dist_serve_worker(llama_context * ctx, bool handle_signals = true);
+
 std::string common_get_model_endpoint();
 
 // for testing purposes
