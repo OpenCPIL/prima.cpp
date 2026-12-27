@@ -59,6 +59,8 @@ add_library(${TARGET}
     ${LLAMA_CHAT_PARSERS_SOURCES}
     arg.cpp
     arg.h
+    profiler.cpp
+    profiler.h
     base64.hpp
     chat-auto-parser-generator.cpp
     chat-auto-parser-helpers.cpp
@@ -184,6 +186,39 @@ if (LLAMA_LLGUIDANCE)
     target_link_libraries(${TARGET} PRIVATE llguidance)
     if (WIN32)
         target_link_libraries(${TARGET} PRIVATE ws2_32 userenv ntdll bcrypt)
+    endif()
+endif()
+
+# HiGHS powers the distributed auto-scheduler LP (upstream prima.cpp: make USE_HIGHS=1).
+# without it the scheduler keeps the proportional RAM/VRAM split, as in master
+option(LLAMA_USE_HIGHS "llama-common: use HiGHS for the distributed auto-scheduler LP" OFF)
+if (LLAMA_USE_HIGHS)
+    find_package(PkgConfig QUIET)
+    set(HIGHS_FOUND FALSE)
+    if (PkgConfig_FOUND)
+        pkg_check_modules(HIGHS QUIET highs)
+    endif()
+    if (HIGHS_FOUND)
+        target_include_directories(${TARGET} PRIVATE ${HIGHS_INCLUDE_DIRS})
+        target_link_libraries     (${TARGET} PRIVATE ${HIGHS_LIBRARIES})
+        target_link_directories   (${TARGET} PRIVATE ${HIGHS_LIBRARY_DIRS})
+    else()
+        find_path(HIGHS_INCLUDE_DIR NAMES Highs.h
+                  PATHS /usr/include/highs /usr/local/include/highs /usr/local/include /opt/homebrew/include/highs)
+        find_library(HIGHS_LIBRARY NAMES highs
+                     PATHS /usr/lib /usr/local/lib /opt/homebrew/lib)
+        if (HIGHS_INCLUDE_DIR AND HIGHS_LIBRARY)
+            set(HIGHS_FOUND TRUE)
+            target_include_directories(${TARGET} PRIVATE ${HIGHS_INCLUDE_DIR})
+            target_link_libraries     (${TARGET} PRIVATE ${HIGHS_LIBRARY})
+        endif()
+    endif()
+
+    if (HIGHS_FOUND)
+        target_compile_definitions(${TARGET} PRIVATE USE_HIGHS)
+        message(STATUS "llama-common: HiGHS found - distributed auto-scheduler LP enabled")
+    else()
+        message(WARNING "HiGHS not found - the distributed auto-scheduler falls back to the proportional split")
     endif()
 endif()
 

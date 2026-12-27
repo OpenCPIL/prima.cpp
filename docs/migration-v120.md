@@ -240,3 +240,39 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
    faults sampled pages. tiers: v120-prefetch (bit-exact, log line checked);
    Qwen3.5-4B long-prompt HDD runs stay bit-identical (timing neutral on a
    single shared disk, as expected)
+
+12. [in progress] HiGHS auto-scheduler (master F5):
+   - common/profiler.{h,cpp} + include/llama-profiler.h ported from master.
+     the v1.2.0 backends are loaded at runtime, so every GGML_USE_* branch
+     became a registry probe (device_has_*, profiler_backend_init); Vulkan is
+     profiled into the gpu_props.cuda_* columns and the LP treats
+     cuda || metal || vulkan as "has a GPU"
+   - libllama gained the model numbers the scheduler needs, all read from the
+     tensor metadata instead of materialised tensors: llama_model_n_flops
+     (weights_map walk, returns false for an arch it does not model),
+     llama_model_supports_auto_scheduler, llama_model_compute_buf_size,
+     llama_kv_size, llama_total_kv_size, llama_model_n_layers/n_embd_k_gqa/
+     n_embd_v_gqa/n_gpu_layers/set_n_gpu_layers, llama_dev_buffer_type
+   - staged loading: llama_model_load_metadata[_from_splits] stops after
+     hparams+vocab and hands back the loader, llama_model_load_tensors_staged
+     applies the scheduler's window and loads only this rank's weights,
+     llama_model_loader_free closes it. llama_model_load_from_file keeps the
+     single-call behavior (same code path with load_tensors_now = true)
+   - transport (src/llama-dist.cpp): the profile blob is opaque to libllama -
+     llama_dist_gather_device_info pushes worker blobs to the master on
+     data_port+64, llama_dist_bcast_layer_setup walks the table
+     (windows + per-rank GPU layers) master -> workers on data_port+192+r
+   - common.cpp: master's LP (assign_layers_to_device,
+     assign_layers_and_select_devices) ported 1:1, HiGHS behind USE_HIGHS
+     (CMake LLAMA_USE_HIGHS, pkg-config highs), the proportional RAM/VRAM
+     split remains the no-HiGHS branch; a table that leaves a rank without
+     layers falls back to the speed-based negotiation until stage 6 adds
+     device removal
+   - defaults moved to master: model n_gpu_layers 0 (999 on Metal) +
+     keep_out_in_metal/cuda, context n_gpu_layers/n_predict/n_cycles/
+     master_priority, ring ports 9000/10000; -k/--n-cycles, -gm/--gpu-mem,
+     --master-priority, --keep-out-in-cuda/metal flags with env names
+   - tiers: tests/test-dist-sched.cpp (synthetic profiles: L = k * W, master
+     priority, fixed -k, VRAM presence and size, slow disk);
+     scripts/smoke/v120-lp.sh (unit + world-2 auto / -k 2 / --master-priority,
+     bit-exact vs world-1); v120-world2-auto.sh now reports which path ran

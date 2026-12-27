@@ -534,6 +534,135 @@ void llama_dist_negotiate_windows(const llama_model * model, llama_context_param
 }
 
 
+//
+// device-profile transport for the LP auto-scheduler (see llama.h)
+//
+// the same one-shot socket pattern as llama_dist_negotiate_windows: reports flow worker -> master
+// on data_port+64, the layer table flows master -> worker along the ring on data_port+128+r.
+// libllama never looks inside the profile blob, it only moves bytes
+//
+int llama_dist_gather_device_info(const llama_context_params * cparams,
+                                  const uint8_t * blob, size_t blob_size,
+                                  uint8_t * out[LLAMA_MAX_WORLD], size_t sizes[LLAMA_MAX_WORLD]) {
+    const uint32_t world = cparams->n_world;
+    const uint32_t rank  = cparams->rank;
+
+    GGML_ASSERT(world > 1 && world <= LLAMA_MAX_WORLD);
+    GGML_ASSERT(blob != nullptr || blob_size == 0);
+
+    for (uint32_t r = 0; r < world; ++r) {
+        out[r] = nullptr;
+        sizes[r] = 0;
+    }
+
+    zmq::context_t zctx(1);
+
+    if (rank != 0) {
+        out[rank] = (uint8_t *) malloc(blob_size ? blob_size : 1);
+        memcpy(out[rank], blob, blob_size);
+        sizes[rank] = blob_size;
+
+        // linger so a master that is still binding its PULL does not lose the blob
+        zmq::socket_t push(zctx, zmq::socket_type::push);
+        push.set(zmq::sockopt::linger, 5000);
+        push.connect("tcp://" + std::string(cparams->master_ip) + ":" + std::to_string(cparams->data_port + 64));
+
+        zmq::message_t msg(blob_size);
+        memcpy(msg.data(), blob, blob_size);
+        push.send(msg, zmq::send_flags::none);
+        return 1;
+    }
+
+    out[0] = (uint8_t *) malloc(blob_size ? blob_size : 1);
+    memcpy(out[0], blob, blob_size);
+    sizes[0] = blob_size;
+
+    zmq::socket_t pull(zctx, zmq::socket_type::pull);
+    pull.set(zmq::sockopt::linger, 0);
+    pull.bind("tcp://*:" + std::to_string(cparams->data_port + 64));
+
+    for (uint32_t i = 1; i < world; ++i) {
+        zmq::message_t m;
+        if (!pull.recv(m, zmq::recv_flags::none)) {
+            for (uint32_t r = 0; r < world; ++r) {
+                free(out[r]);
+                out[r] = nullptr;
+                sizes[r] = 0;
+            }
+            GGML_ABORT("%s: lost contact with a rank during device profiling", __func__);
+        }
+        // serialize() writes the rank as the first field of the blob, common/profiler.cpp
+        uint32_t r = 0;
+        if (m.size() < sizeof(r)) {
+            GGML_ABORT("%s: a device profile blob is too small", __func__);
+        }
+        memcpy(&r, m.data(), sizeof(r));
+        if (r >= world || out[r] != nullptr) {
+            GGML_ABORT("%s: invalid rank %u in a device profile", __func__, r);
+        }
+        out[r] = (uint8_t *) malloc(m.size());
+        memcpy(out[r], m.data(), m.size());
+        sizes[r] = m.size();
+    }
+
+    return (int) world;
+}
+
+// wire format of the table message: world * uint32 windows, world * uint32 gpu layers
+int llama_dist_bcast_layer_setup(llama_context_params * cparams,
+                                const uint32_t n_layer_window[LLAMA_MAX_WORLD],
+                                const uint32_t n_gpu_layers[LLAMA_MAX_WORLD]) {
+    const uint32_t world = cparams->n_world;
+    const uint32_t rank  = cparams->rank;
+
+    GGML_ASSERT(world > 1 && world <= LLAMA_MAX_WORLD);
+
+    const size_t msg_size = 2 * world * sizeof(uint32_t);
+    std::vector<uint8_t> msg(msg_size);
+    if (rank == 0) {
+        memcpy(msg.data(), n_layer_window, world * sizeof(uint32_t));
+        memcpy(msg.data() + world * sizeof(uint32_t), n_gpu_layers, world * sizeof(uint32_t));
+    }
+
+    zmq::context_t zctx(1);
+
+    auto next_peer = [&](uint32_t r) {
+        return "tcp://" + std::string(cparams->next_node_ip) + ":" + std::to_string(cparams->data_port + 192 + r);
+    };
+
+    if (rank != 0) {
+        zmq::socket_t pull(zctx, zmq::socket_type::pull);
+        pull.set(zmq::sockopt::linger, 0);
+        pull.bind("tcp://*:" + std::to_string(cparams->data_port + 192 + rank));
+
+        zmq::message_t m;
+        if (!pull.recv(m, zmq::recv_flags::none) || m.size() != msg_size) {
+            GGML_ABORT("%s: rank %u failed to receive the layer table", __func__, rank);
+        }
+        msg.resize(m.size());
+        memcpy(msg.data(), m.data(), m.size());
+    }
+
+    const uint32_t * table = (const uint32_t *) msg.data();
+    memcpy(cparams->n_layer_window, table, world * sizeof(uint32_t));
+    cparams->n_gpu_layers = table[world + rank];
+
+    // push it downstream (one-shot sockets: bind only for as long as this rank forwards)
+    if (rank + 1 < world) {
+        zmq::socket_t push(zctx, zmq::socket_type::push);
+        push.set(zmq::sockopt::linger, 5000);
+        push.connect(next_peer(rank + 1));
+        zmq::message_t out(msg_size);
+        memcpy(out.data(), msg.data(), msg_size);
+        push.send(out, zmq::send_flags::none);
+    }
+
+    LLAMA_LOG_INFO("%s: rank %u of %u -> window = %u, gpu layers = %u\n",
+            __func__, rank, world, cparams->n_layer_window[rank], cparams->n_gpu_layers);
+
+    return 0;
+}
+
 #else // LLAMA_USE_ZMQ
 
 static void llama_dist_no_zmq(const char * func) {
@@ -543,6 +672,8 @@ static void llama_dist_no_zmq(const char * func) {
 
 void llama_dist_init(llama_context * ctx) { llama_dist_no_zmq(__func__); }
 void llama_dist_negotiate_windows(const llama_model *, llama_context_params *, double) { llama_dist_no_zmq(__func__); }
+int llama_dist_gather_device_info(const llama_context_params *, const uint8_t *, size_t, uint8_t * [LLAMA_MAX_WORLD], size_t [LLAMA_MAX_WORLD]) { llama_dist_no_zmq(__func__); return 0; }
+int llama_dist_bcast_layer_setup(llama_context_params *, const uint32_t [LLAMA_MAX_WORLD], const uint32_t [LLAMA_MAX_WORLD]) { llama_dist_no_zmq(__func__); return -1; }
 void llama_dist_free(llama_context * ctx) { if (ctx->get_cparams().n_world > 1) llama_dist_no_zmq(__func__); }
 void llama_dist_send(llama_context * ctx, const llama_dist_msg &) { llama_dist_no_zmq(__func__); }
 bool llama_dist_recv(llama_context * ctx, llama_dist_msg &) { llama_dist_no_zmq(__func__); return false; }

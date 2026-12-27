@@ -497,10 +497,15 @@ struct common_params {
     std::array<uint32_t, LLAMA_MAX_WORLD> n_layer_window = {}; // layers per rank, -lw "16,8"
     std::string master_ip         = "127.0.0.1"; // address of the master rank
     std::string next_node_ip      = "127.0.0.1"; // address of the next rank in the ring
-    uint32_t data_port            =  5555; // ring data port base (rank r uses base + r)
-    uint32_t signal_port          =  6666; // ring signal port base
+    uint32_t data_port            =  9000; // ring data port base (rank r uses base + r)
+    uint32_t signal_port          = 10000; // ring signal port base
     bool    dist_prefetch         = false; // prefetch the next ring stage's weights (--prefetch)
     bool    dist_force            = false; // additionally touch the pages (--force)
+    int32_t n_cycles              =     0; // ring cycles per token, 0 = auto (-k/--n-cycles)
+    float   master_priority       =  1.01; // priority to assign workload to the master (--master-priority)
+    int32_t gpu_mem               =   999; // GPU memory the scheduler may use, in GiB (-gm/--gpu-mem)
+    bool    keep_out_in_metal     =  true; // keep the output head in Metal memory (--keep-out-in-metal)
+    bool    keep_out_in_cuda      = false; // run the output head on CUDA (--keep-out-in-cuda)
     int32_t grp_attn_n            =     1; // group-attention factor
     int32_t grp_attn_w            =   512; // group-attention width
     int32_t n_print               =    -1; // print token count every n tokens (-1 = disabled)
@@ -515,7 +520,7 @@ struct common_params {
     // offload params
     std::vector<ggml_backend_dev_t> devices; // devices to use for offloading
 
-    int32_t n_gpu_layers       = -1;    // number of layers to store in VRAM, -1 is auto, <= -2 is all
+    int32_t n_gpu_layers       = 0;     // number of layers to store in VRAM (0 - do not offload by default, -1 is auto, <= -2 is all)
     int32_t main_gpu           = 0;     // the GPU that is used for scratch and small tensors
     float   tensor_split[128]  = {0};   // how split tensors should be distributed across GPUs
     bool    fit_params         = true;  // whether to fit unset model/context parameters to free device memory
@@ -1068,6 +1073,17 @@ struct llama_context_params common_context_params_to_llama(const common_params &
 void common_fit_apply(common_params & params, struct llama_model_params & mparams, struct llama_context_params & cparams);
 
 struct llama_model * common_model_load(const std::vector<std::string> & paths, const struct llama_model_params & mparams);
+struct llama_model * common_model_load_metadata(const std::vector<std::string> & paths, const struct llama_model_params & mparams,
+                                                struct llama_model_loader ** ml);
+
+// distributed auto-scheduler: per-rank layer window and GPU layer count from the device profiles
+// (HiGHS LP when the build has it, proportional RAM/VRAM split otherwise). exposed for tests
+struct device_info;
+bool common_dist_schedule_tables(uint32_t n_world, const std::vector<device_info> & dev_infos,
+                                 uint32_t * n_layer_window, uint32_t * n_gpu_layers,
+                                 struct llama_model * model, const struct llama_context_params cparams,
+                                 bool drop_weak);
+bool common_dist_scheduler_has_lp(void);
 
 // clear LoRA adapters from context, then apply new list of adapters
 void common_set_adapter_lora(struct llama_context * ctx, std::vector<common_adapter_lora_info> & lora);

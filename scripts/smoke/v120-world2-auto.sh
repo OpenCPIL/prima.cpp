@@ -11,7 +11,8 @@ PORT=${PORT:-19055}
 EXPECT=${EXPECT:-'The capital of France is Paris. It is the largest city in Europe and the second largest in the world'}
 PROMPT=${PROMPT:-'The capital of France is'}
 N=${N:-16}
-LOAD_WAIT=${LOAD_WAIT:-6}
+LOAD_WAIT=${LOAD_WAIT:-5}
+TIMEOUT=${TIMEOUT:-900}
 
 "$BIN/llama-completion" -m "$MODEL" -c 512 -b 16 -t 2 -n "$N" --temp 0 -no-cnv \
     -w 2 --rank 1 --data-port "$PORT" --signal-port $((PORT+100)) \
@@ -20,7 +21,7 @@ worker=$!
 sleep "$LOAD_WAIT"
 
 set +e
-timeout ${TIMEOUT:-180} "$BIN/llama-completion" -m "$MODEL" -c 512 -b 16 -t 6 -n "$N" --temp 0 -no-cnv \
+timeout "$TIMEOUT" "$BIN/llama-completion" -m "$MODEL" -c 512 -b 16 -t 2 -n "$N" --temp 0 -no-cnv \
     -w 2 --rank 0 --data-port "$PORT" --signal-port $((PORT+100)) \
     -p "$PROMPT" > /tmp/v120-auto-rank0.log 2>&1
 rc=$?
@@ -35,4 +36,9 @@ wait "$worker" 2>/dev/null || true
 
 [ "$rc" -eq 0 ] || { echo "v120-world2-auto: master exited $rc (see /tmp/v120-auto-rank0.log)"; exit 1; }
 grep -qF "$EXPECT" /tmp/v120-auto-rank0.log || { echo "v120-world2-auto: FAIL (see /tmp/v120-auto-rank0.log)"; head -3 /tmp/v120-auto-rank0.log; exit 1; }
+if grep -q "Allocation Strategy" /tmp/v120-auto-rank0.log; then
+    echo "  path: HiGHS LP table"
+else
+    echo "  path: proportional fallback"
+fi
 echo "v120-world2-auto: OK"

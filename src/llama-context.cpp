@@ -4984,10 +4984,16 @@ llama_context_params llama_context_default_params() {
         /*.n_layer_window              =*/ { 0 },
         /*.master_ip                   =*/ nullptr,
         /*.next_node_ip                =*/ nullptr,
-        /*.data_port                   =*/ 5555,
-        /*.signal_port                 =*/ 6666,
+        /*.data_port                   =*/ 9000,
+        /*.signal_port                 =*/ 10000,
         /*.dist_prefetch               =*/ false,
         /*.dist_force                  =*/ false,
+        /*.n_gpu_layers                =*/ 0,
+        /*.n_predict                   =*/ 512,
+        /*.n_cycles                    =*/ 0,
+        /*.master_priority             =*/ 1.01f,
+        /*.keep_out_in_metal           =*/ true,
+        /*.keep_out_in_cuda            =*/ false,
     };
 
     return result;

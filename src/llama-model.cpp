@@ -2756,6 +2756,18 @@ uint32_t llama_model::n_gpu_layers() const {
     return params.n_gpu_layers >= 0 ? params.n_gpu_layers : hparams.n_layer_all + 1;
 }
 
+void llama_model::set_model_params(const llama_model_params & params_new) {
+    params = params_new;
+    if (params.tensor_split != nullptr && params.tensor_split != pimpl->tensor_split_owned.data()) {
+        pimpl->tensor_split_owned.assign(params.tensor_split, params.tensor_split + llama_max_devices());
+        params.tensor_split = pimpl->tensor_split_owned.data();
+    }
+}
+
+void llama_model::set_n_gpu_layers(uint32_t value) {
+    params.n_gpu_layers = (int32_t) value;
+}
+
 llama_split_mode llama_model::split_mode() const {
     return params.split_mode;
 }
@@ -3872,7 +3884,7 @@ llama_model_params llama_model_default_params() {
     llama_model_params result = {
         /*.devices                     =*/ nullptr,
         /*.tensor_buft_overrides       =*/ nullptr,
-        /*.n_gpu_layers                =*/ -1,
+        /*.n_gpu_layers                =*/ 0,
         /*.split_mode                  =*/ LLAMA_SPLIT_MODE_LAYER,
         /*.load_mode                   =*/ LLAMA_LOAD_MODE_AUTO,
         /*.n_world                     =*/ 1,
@@ -3890,7 +3902,14 @@ llama_model_params llama_model_default_params() {
         /*.no_host                     =*/ false,
         /*.no_alloc                    =*/ false,
         /*.load_mtp                    =*/ false,
+        /*.keep_out_in_metal           =*/ true,
+        /*.keep_out_in_cuda            =*/ false,
     };
+
+#ifdef GGML_USE_METAL
+    // note: we usually have plenty of VRAM, so by default offload all layers to the GPU
+    result.n_gpu_layers = 999;
+#endif
 
     return result;
 }
@@ -4573,4 +4592,549 @@ uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const l
     }
 
     return n_tokens * (uint32_t) tensor->ne[0];
+}
+
+//
+// distributed auto-scheduler support (upstream prima.cpp profiler / LP)
+//
+
+uint32_t llama_model_n_layers(const struct llama_model * model) {
+    return model->hparams.n_layer();
+}
+
+int32_t llama_model_n_embd_k_gqa(const struct llama_model * model) {
+    return (int32_t) model->hparams.n_embd_k_gqa();
+}
+
+int32_t llama_model_n_embd_v_gqa(const struct llama_model * model) {
+    return (int32_t) model->hparams.n_embd_v_gqa();
+}
+
+uint32_t llama_model_n_gpu_layers(const struct llama_model * model) {
+    return model->n_gpu_layers();
+}
+
+void llama_model_set_n_gpu_layers(struct llama_model * model, uint32_t value) {
+    model->set_n_gpu_layers(value);
+}
+
+ggml_backend_buffer_type_t llama_dev_buffer_type(struct llama_model * model, int device) {
+    if (device >= 0 && device < (int) model->devices.size()) {
+        return ggml_backend_dev_buffer_type(model->devices[device].dev);
+    }
+    if (device >= 0) {
+        // the rank was started without this device index: fall back to the first GPU backend
+        ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+        if (dev != nullptr) {
+            return ggml_backend_dev_buffer_type(dev);
+        }
+    }
+    return ggml_backend_cpu_buffer_type();
+}
+
+static void count_n_flops(struct model_flops * n_flops, enum ggml_type dtype, enum profiler_layer_type ltype, int64_t n) {
+    switch (ltype) {
+        case PROFILER_LAYER_OUTPUT:
+            switch (dtype) {
+                case GGML_TYPE_F32:      n_flops->output_f32_f32    += n; break;
+                case GGML_TYPE_F16:      n_flops->output_f16_f32    += n; break;
+                case GGML_TYPE_Q2_K:     n_flops->output_q2k_f32    += n; break;
+                case GGML_TYPE_Q4_K:     n_flops->output_q4k_f32    += n; break;
+                case GGML_TYPE_Q5_K:     n_flops->output_q5k_f32    += n; break;
+                case GGML_TYPE_Q6_K:     n_flops->output_q6k_f32    += n; break;
+                case GGML_TYPE_IQ2_XXS:  n_flops->output_iq2xxs_f32 += n; break;
+                case GGML_TYPE_Q5_0:     n_flops->output_q50_f32    += n; break;
+                case GGML_TYPE_Q8_0:     n_flops->output_q80_f32    += n; break;
+                case GGML_TYPE_IQ1_S:    n_flops->output_iq1s_f32   += n; break;
+                case GGML_TYPE_IQ4_NL:   n_flops->output_iq4nl_f32  += n; break;
+                case GGML_TYPE_IQ1_M:    n_flops->output_iq1m_f32   += n; break;
+                default:
+                    throw std::runtime_error("Unrecognized weight type in PROFILER_LAYER_OUTPUT\n");
+            }
+            break;
+
+        case PROFILER_LAYER_BACKEND:
+            switch (dtype) {
+                case GGML_TYPE_F32:      n_flops->layer_f32_f32    += n; break;
+                case GGML_TYPE_F16:      n_flops->layer_f16_f32    += n; break;
+                case GGML_TYPE_Q2_K:     n_flops->layer_q2k_f32    += n; break;
+                case GGML_TYPE_Q4_K:     n_flops->layer_q4k_f32    += n; break;
+                case GGML_TYPE_Q5_K:     n_flops->layer_q5k_f32    += n; break;
+                case GGML_TYPE_Q6_K:     n_flops->layer_q6k_f32    += n; break;
+                case GGML_TYPE_IQ2_XXS:  n_flops->layer_iq2xxs_f32 += n; break;
+                case GGML_TYPE_Q5_0:     n_flops->layer_q50_f32    += n; break;
+                case GGML_TYPE_Q8_0:     n_flops->layer_q80_f32    += n; break;
+                case GGML_TYPE_IQ1_S:    n_flops->layer_iq1s_f32   += n; break;
+                case GGML_TYPE_IQ4_NL:   n_flops->layer_iq4nl_f32  += n; break;
+                case GGML_TYPE_IQ1_M:    n_flops->layer_iq1m_f32   += n; break;
+                default:
+                    throw std::runtime_error("Unrecognized weight type in PROFILER_LAYER_BACKEND\n");
+            }
+            break;
+
+        default:
+            throw std::runtime_error("Unrecognized profiler layer type\n");
+    }
+}
+
+static void count_n_params(struct model_params * n_params, enum ggml_type dtype, enum profiler_layer_type ltype, size_t n) {
+    const int64_t n_i64t = static_cast<int64_t>(n);
+    switch (ltype) {
+        case PROFILER_LAYER_INPUT:
+            switch (dtype) {
+                case GGML_TYPE_F32:      n_params->input_f32    += n_i64t; break;
+                case GGML_TYPE_F16:      n_params->input_f16    += n_i64t; break;
+                case GGML_TYPE_Q2_K:     n_params->input_q2k    += n_i64t; break;
+                case GGML_TYPE_Q4_K:     n_params->input_q4k    += n_i64t; break;
+                case GGML_TYPE_Q5_K:     n_params->input_q5k    += n_i64t; break;
+                case GGML_TYPE_Q6_K:     n_params->input_q6k    += n_i64t; break;
+                case GGML_TYPE_IQ2_XXS:  n_params->input_iq2xxs += n_i64t; break;
+                case GGML_TYPE_Q5_0:     n_params->input_q50    += n_i64t; break;
+                case GGML_TYPE_Q8_0:     n_params->input_q80    += n_i64t; break;
+                case GGML_TYPE_IQ1_S:    n_params->input_iq1s   += n_i64t; break;
+                case GGML_TYPE_IQ4_NL:   n_params->input_iq4nl  += n_i64t; break;
+                case GGML_TYPE_IQ1_M:    n_params->input_iq1m   += n_i64t; break;
+                default:
+                    throw std::runtime_error("Unrecognized weight type in PROFILER_LAYER_INPUT\n");
+            }
+            break;
+
+        case PROFILER_LAYER_OUTPUT:
+            switch (dtype) {
+                case GGML_TYPE_F32:      n_params->output_f32    += n_i64t; break;
+                case GGML_TYPE_F16:      n_params->output_f16    += n_i64t; break;
+                case GGML_TYPE_Q2_K:     n_params->output_q2k    += n_i64t; break;
+                case GGML_TYPE_Q4_K:     n_params->output_q4k    += n_i64t; break;
+                case GGML_TYPE_Q5_K:     n_params->output_q5k    += n_i64t; break;
+                case GGML_TYPE_Q6_K:     n_params->output_q6k    += n_i64t; break;
+                case GGML_TYPE_IQ2_XXS:  n_params->output_iq2xxs += n_i64t; break;
+                case GGML_TYPE_Q5_0:     n_params->output_q50    += n_i64t; break;
+                case GGML_TYPE_Q8_0:     n_params->output_q80    += n_i64t; break;
+                case GGML_TYPE_IQ1_S:    n_params->output_iq1s   += n_i64t; break;
+                case GGML_TYPE_IQ4_NL:   n_params->output_iq4nl  += n_i64t; break;
+                case GGML_TYPE_IQ1_M:    n_params->output_iq1m   += n_i64t; break;
+                default:
+                    throw std::runtime_error("Unrecognized weight type in PROFILER_LAYER_OUTPUT\n");
+            }
+            break;
+
+        case PROFILER_LAYER_BACKEND:
+            switch (dtype) {
+                case GGML_TYPE_F32:      n_params->layer_f32    += n_i64t; break;
+                case GGML_TYPE_F16:      n_params->layer_f16    += n_i64t; break;
+                case GGML_TYPE_Q2_K:     n_params->layer_q2k    += n_i64t; break;
+                case GGML_TYPE_Q4_K:     n_params->layer_q4k    += n_i64t; break;
+                case GGML_TYPE_Q5_K:     n_params->layer_q5k    += n_i64t; break;
+                case GGML_TYPE_Q6_K:     n_params->layer_q6k    += n_i64t; break;
+                case GGML_TYPE_IQ2_XXS:  n_params->layer_iq2xxs += n_i64t; break;
+                case GGML_TYPE_Q5_0:     n_params->layer_q50    += n_i64t; break;
+                case GGML_TYPE_Q8_0:     n_params->layer_q80    += n_i64t; break;
+                case GGML_TYPE_IQ1_S:    n_params->layer_iq1s   += n_i64t; break;
+                case GGML_TYPE_IQ4_NL:   n_params->layer_iq4nl  += n_i64t; break;
+                case GGML_TYPE_IQ1_M:    n_params->layer_iq1m   += n_i64t; break;
+                default:
+                    throw std::runtime_error("Unrecognized weight type in PROFILER_LAYER_BACKEND\n");
+            }
+            break;
+
+        default:
+            throw std::runtime_error("Unrecognized profiler layer type\n");
+    }
+}
+
+static void count_n_bytes(struct model_bytes * n_bytes, enum profiler_layer_type ltype, size_t n) {
+    const int64_t n_i64t = static_cast<int64_t>(n);
+    switch (ltype) {
+        case PROFILER_LAYER_INPUT:   n_bytes->nb_input  += n_i64t; break;
+        case PROFILER_LAYER_OUTPUT:  n_bytes->nb_output += n_i64t; break;
+        case PROFILER_LAYER_BACKEND: n_bytes->nb_layer  += n_i64t; break;
+        default:
+            throw std::runtime_error("Unrecognized profiler layer type\n");
+    }
+}
+
+void llama_model_compute_buf_size(
+                             int64_t * cpu_buf,
+                             int64_t * gpu_buf,
+            const struct llama_model * model,
+   const struct llama_context_params   cparams,
+                   enum backend_type   backend,
+                                 int   my_rank,
+                  struct model_bytes   n_bytes,
+                                bool   offload,
+                                bool   has_gpu_layers) {
+    const llama_hparams & hparams = model->hparams;
+    const bool is_master = my_rank == 0;
+
+    const int64_t n_vocab    = llama_vocab_n_tokens(llama_model_get_vocab(model));
+    const int64_t n_ff       = hparams.n_ff();
+    const int64_t n_head     = hparams.n_head();
+    const int64_t n_head_kv  = hparams.n_head_kv();
+    const int64_t n_embd_head_k = hparams.n_embd_head_k();
+    const int64_t n_embd_head_v = hparams.n_embd_head_v();
+
+    const int64_t n_inp_toks = cparams.n_ubatch;
+    const int64_t n_inp_embd = hparams.n_embd * cparams.n_ubatch;
+
+    const int64_t n_bak_embd = hparams.n_embd  * cparams.n_ubatch;
+    const int64_t n_inp_pos  = cparams.n_ubatch;
+    const int64_t n_kq_mask  = cparams.n_ctx * cparams.n_ubatch;
+    const int64_t n_norm     = hparams.n_embd * cparams.n_ubatch;
+    const int64_t n_qcur     = hparams.n_embd * cparams.n_ubatch;
+    const int64_t n_ffn_gate = n_ff * cparams.n_ubatch;
+    const int64_t n_ffn_up   = n_ff * cparams.n_ubatch;
+    const int64_t n_ffn_out  = hparams.n_embd * cparams.n_ubatch;
+    const int64_t n_ffn_inp  = hparams.n_embd * cparams.n_ubatch;
+    const int64_t n_kq       = (int64_t) cparams.n_ctx * cparams.n_ubatch * n_head;
+    const int64_t n_k        = (int64_t) cparams.n_ctx * n_embd_head_k * n_head_kv;
+    const int64_t n_v        = (int64_t) cparams.n_ctx * n_embd_head_v * n_head_kv;
+    const int64_t n_inp_out_ids = cparams.n_ubatch;
+
+    const int64_t n_out_embd = hparams.n_embd * cparams.n_ubatch;
+    const int64_t n_result   = n_vocab * cparams.n_ubatch;
+
+    const int64_t nb_attn_norm_w = n_bytes.nb_attn_norm_w;
+    const int64_t nb_attn_q_w    = n_bytes.nb_attn_q_w;
+    const int64_t nb_output_w    = n_bytes.nb_output_w;
+
+    const int64_t type_size_f32 = ggml_type_size(GGML_TYPE_F32);
+    const int64_t type_size_f16 = ggml_type_size(GGML_TYPE_F16);
+
+    bool use_gpu = backend != BACKEND_CPU && has_gpu_layers;
+    *gpu_buf = 0;
+    *cpu_buf = 0;
+    int64_t gpu_host_buf = 0;
+
+    // Vulkan has no separate host-visible staging path in this estimate: use the CUDA model
+    const bool is_cuda_like = backend == BACKEND_CUDA || backend == BACKEND_VULKAN;
+
+    if (is_cuda_like) {
+        *gpu_buf = (n_bak_embd + n_norm) * type_size_f32;
+
+        if (is_master) {
+            if (has_gpu_layers) {
+                if (offload) {
+                    *gpu_buf += std::max<int64_t>({
+                        (n_qcur + n_inp_pos + n_kq_mask + n_inp_out_ids) * type_size_f32 + nb_attn_norm_w,
+                        (n_qcur + n_inp_pos + n_norm) * type_size_f32 + nb_attn_norm_w,
+                        (n_qcur + n_qcur + n_kq_mask + n_inp_pos) * type_size_f32,
+                        (n_qcur + n_qcur + n_inp_pos) * type_size_f32 + nb_attn_q_w,
+                        n_inp_pos * type_size_f32 + (n_k + n_v) * type_size_f16 + nb_attn_q_w
+                    });
+                } else {
+                    *gpu_buf += (n_qcur + n_inp_pos + n_kq_mask + n_inp_out_ids) * type_size_f32;
+                }
+                *gpu_buf += (n_qcur + n_kq) * type_size_f32;
+            } else {
+                *gpu_buf += (n_qcur + n_kq) * type_size_f32;
+                *gpu_buf += std::max<int64_t>({
+                    (n_kq_mask + n_qcur + n_inp_pos) * type_size_f32 + nb_attn_norm_w,
+                    (n_inp_pos + n_kq_mask) * type_size_f32 + n_v * type_size_f16 + nb_attn_norm_w,
+                });
+            }
+            if (cparams.keep_out_in_cuda) {
+                *gpu_buf += (n_out_embd + n_result) * type_size_f32 + nb_output_w;
+            }
+            gpu_host_buf = (n_inp_toks + n_inp_embd + n_bak_embd + n_inp_pos + n_kq_mask + n_inp_out_ids + n_out_embd) * type_size_f32;
+        } else {
+            if (has_gpu_layers) {
+                if (offload) {
+                    *gpu_buf += (n_kq + n_qcur) * type_size_f32;
+                    *gpu_buf += std::max<int64_t>({
+                        (n_inp_pos + n_norm + n_kq_mask) * type_size_f32 + nb_attn_norm_w,
+                        (n_inp_pos + n_norm + n_qcur)    * type_size_f32 + nb_attn_norm_w,
+                        n_inp_pos * type_size_f32 + (n_k + n_v) * type_size_f16 + nb_attn_q_w,
+                    });
+                } else {
+                    *gpu_buf += (n_inp_pos + n_kq_mask + n_qcur + n_qcur + n_kq) * type_size_f32;
+                }
+            } else {
+                *gpu_buf += (n_qcur + n_kq + n_kq_mask + n_qcur + n_inp_pos) * type_size_f32 + nb_attn_norm_w;
+            }
+            gpu_host_buf = (n_bak_embd + n_inp_pos + n_kq_mask) * type_size_f32;
+        }
+    } else if (backend == BACKEND_METAL) {
+        const int64_t nb_act_buf_base = (n_inp_pos + n_kq_mask) * type_size_f32;
+        *gpu_buf = nb_act_buf_base;
+        *cpu_buf = nb_act_buf_base;
+
+        if (use_gpu) {
+            if (is_master) {
+                *cpu_buf += (n_inp_toks + n_inp_embd + n_bak_embd + n_inp_out_ids + n_out_embd + n_result) * type_size_f32;
+
+                if (offload) {
+                    *gpu_buf += (n_ffn_out + n_ffn_inp + n_inp_out_ids) * type_size_f32;
+                    *gpu_buf += std::max(n_ffn_up + n_ffn_gate, n_qcur + n_qcur + n_kq) * type_size_f32;
+                    *cpu_buf += n_norm * type_size_f32;
+                    *cpu_buf += std::max(n_ffn_up + n_ffn_gate, n_qcur + n_qcur + n_kq) * type_size_f32;
+                } else {
+                    *gpu_buf += (n_bak_embd + n_inp_out_ids + n_norm) * type_size_f32;
+                    *gpu_buf += std::max(n_ffn_up + n_ffn_gate, n_qcur + n_qcur + n_kq) * type_size_f32;
+                }
+            } else {
+                *gpu_buf += (n_ffn_out + n_ffn_inp) * type_size_f32;
+                *gpu_buf += std::max(n_ffn_up + n_ffn_gate, n_qcur + n_qcur + n_kq) * type_size_f32;
+
+                *cpu_buf += n_bak_embd * type_size_f32;
+                if (offload) {
+                    *cpu_buf += n_norm * type_size_f32;
+                    *cpu_buf += std::max(n_ffn_up + n_ffn_gate, n_qcur + n_qcur + n_kq) * type_size_f32;
+                }
+            }
+        } else {
+            *gpu_buf = 0;
+            *cpu_buf = 0;
+        }
+    }
+
+    // CPU compute buffer for NUMA system or Metal with ngl=0
+    if (*cpu_buf == 0) {
+        if (is_master) {
+            *cpu_buf += (n_inp_toks + n_inp_embd + n_inp_out_ids + n_out_embd + n_result) * type_size_f32;
+        }
+        if (offload) {
+            *cpu_buf = (n_inp_pos + n_kq_mask + n_bak_embd + n_norm) * type_size_f32;
+            *cpu_buf += std::max(n_ffn_gate + n_ffn_up, n_qcur + n_qcur + n_kq) * type_size_f32;
+        }
+        *cpu_buf += gpu_host_buf;
+    }
+
+    LLAMA_LOG_INFO("\n");
+    LLAMA_LOG_INFO("%s: here the compute buffer size is a predicted upper bound, not an exact value\n", __func__);
+    LLAMA_LOG_INFO("%s: (rank %d) compute buffer size = %7.2f MiB (GPU) + %7.2f MiB (CPU & GPU-host buffer)\n", __func__,
+            my_rank, *gpu_buf / (1024.0 * 1024.0), *cpu_buf / (1024.0 * 1024.0));
+
+    if (backend == BACKEND_CUDA) {
+        *gpu_buf += 700 * 1024 * 1024;
+    } else if (backend == BACKEND_METAL) {
+        *gpu_buf += 300 * 1024 * 1024;
+    } else if (backend == BACKEND_VULKAN) {
+        *gpu_buf += 300 * 1024 * 1024;
+    }
+}
+
+void llama_total_kv_size(
+                            uint64_t * cpu_cache,
+                            uint64_t * gpu_cache,
+            const struct llama_model * model,
+   const struct llama_context_params   cparams,
+                                bool   use_gpu) {
+    const llama_hparams & hparams = model->hparams;
+    uint64_t nb_k = static_cast<uint64_t>(hparams.n_embd_k_gqa()) * cparams.n_ctx * ggml_type_size(cparams.type_k);
+    uint64_t nb_v = static_cast<uint64_t>(hparams.n_embd_v_gqa()) * cparams.n_ctx * ggml_type_size(cparams.type_v);
+    if (use_gpu) {
+        int n_gpu_layers = std::min((int) cparams.n_gpu_layers, (int) hparams.n_layer());
+        *gpu_cache = (nb_k + nb_v) * n_gpu_layers;
+        *cpu_cache = (nb_k + nb_v) * (llama_model_n_layers(model) - n_gpu_layers);
+    } else {
+        *gpu_cache = 0;
+        *cpu_cache = (nb_k + nb_v) * llama_model_n_layers(model);
+    }
+}
+
+void llama_kv_size(
+                             int64_t * cpu_cache,
+                             int64_t * gpu_cache,
+            const struct llama_model * model,
+   const struct llama_context_params   cparams,
+                                bool   use_gpu) {
+    const llama_hparams & hparams = model->hparams;
+    const int64_t n_layer      = llama_model_n_layers(model);
+    const int64_t n_ctx        = cparams.n_ctx;
+    const int64_t n_history    = cparams.n_predict;
+    const bool    flash_attn   = cparams.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    const int64_t n_pad        = flash_attn ? 256u : 32u;
+    const int64_t n_kv         = std::min<int64_t>(n_ctx, std::max<int64_t>(n_pad, GGML_PAD(n_history, n_pad)));
+    const int64_t n_embd_k_gqa = static_cast<int64_t>(hparams.n_embd_k_gqa());
+    const int64_t n_embd_v_gqa = static_cast<int64_t>(hparams.n_embd_v_gqa());
+
+    const int64_t nb_k = n_embd_k_gqa * n_kv * ggml_type_size(cparams.type_k);
+    const int64_t nb_v = n_embd_v_gqa * n_kv * ggml_type_size(cparams.type_v);
+    if (use_gpu) {
+        const int64_t n_gpu_layers = std::min<int64_t>(n_layer, static_cast<int64_t>(cparams.n_gpu_layers));
+        *gpu_cache = (nb_k + nb_v) * n_gpu_layers;
+        *cpu_cache = (nb_k + nb_v) * (n_layer - n_gpu_layers);
+    } else {
+        *gpu_cache = 0;
+        *cpu_cache = (nb_k + nb_v) * n_layer;
+    }
+}
+
+bool llama_model_supports_auto_scheduler(const struct llama_model * model) {
+    switch (model->arch) {
+        case LLM_ARCH_LLAMA:
+        case LLM_ARCH_REFACT:
+        case LLM_ARCH_MINICPM:
+        case LLM_ARCH_GRANITE:
+        case LLM_ARCH_GRANITE_MOE:
+        case LLM_ARCH_QWEN2:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool llama_model_n_flops(
+            struct llama_model * model,
+     struct llama_model_loader * ml,
+            struct model_flops * n_flops,
+           struct model_params * n_params,
+            struct model_bytes * n_bytes,
+                 const int64_t   n_history,
+                 const int64_t   n_ctx,
+                enum ggml_type * inp_embd_dtype,
+                          bool   flash_attn) {
+    if (!model || !ml || !n_flops || !n_params || !n_bytes || !inp_embd_dtype) {
+        return false;
+    }
+
+    if (!llama_model_supports_auto_scheduler(model)) {
+        LLAMA_LOG_WARN("%s: architecture '%s' is not supported by the auto-scheduler\n", __func__, model->arch_name().c_str());
+        return false;
+    }
+
+    const llama_hparams & hparams = model->hparams;
+    const int64_t n_layer        = hparams.n_layer();
+    const int64_t n_vocab        = llama_vocab_n_tokens(llama_model_get_vocab(model));
+    const int64_t n_embd         = hparams.n_embd;
+    const int64_t n_head         = hparams.n_head();
+    const int64_t n_head_kv      = hparams.n_head_kv();
+    const int64_t n_ff           = hparams.n_ff();
+    const int64_t n_embd_head_k  = hparams.n_embd_head_k();
+    const int64_t n_embd_head_v  = hparams.n_embd_head_v();
+    const int64_t n_expert       = hparams.n_expert;
+    const int64_t n_pad          = flash_attn ? 256u : 32u;
+    const int64_t n_kv           = std::min(n_ctx, std::max(n_pad, GGML_PAD(n_history, n_pad)));
+
+    if (n_layer <= 0) {
+        return false;
+    }
+
+    *n_flops  = model_flops();
+    *n_params = model_params();
+    *n_bytes  = model_bytes();
+
+    bool rope_used = false;
+    bool ok = true;
+
+    // iterate the tensor metadata instead of materialising tensors: only names, types and sizes are needed
+    for (const auto & entry : ml->weights_map) {
+        const ggml_tensor * cur = entry.second.tensor;
+        if (cur == nullptr) {
+            continue;
+        }
+        const std::string tensor_name = ggml_get_name(cur) ? ggml_get_name(cur) : entry.first;
+
+        std::regex blk_regex("blk\\.\\d+\\.(.+)");
+        std::smatch match;
+
+        if (std::regex_match(tensor_name, match, blk_regex) && match.size() > 1) {
+            const std::string blk_suffix = match[1].str();
+
+            if (blk_suffix == "attn_norm.weight" || blk_suffix == "ffn_norm.weight") {
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_BACKEND, 4 * n_embd + 1);
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, n_embd);
+                n_bytes->nb_attn_norm_w = std::max(n_bytes->nb_attn_norm_w, (int64_t) ggml_nbytes(cur));
+            } else if (blk_suffix == "attn_q.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_embd);
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_BACKEND, 2.5 * n_embd);
+                n_bytes->nb_attn_q_w = std::max(n_bytes->nb_attn_q_w, (int64_t) ggml_nbytes(cur));
+            } else if (blk_suffix == "attn_k.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_head_kv * n_embd_head_k);
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_BACKEND, 2.5 * n_embd_head_k * n_head_kv);
+                count_n_flops (n_flops,  GGML_TYPE_F16, PROFILER_LAYER_BACKEND, 2 * n_embd_head_k * n_head * n_kv * n_head_kv);
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_BACKEND, 7 * n_head * n_kv);
+            } else if (blk_suffix == "attn_v.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_head_kv * n_embd_head_v);
+                count_n_flops (n_flops,  GGML_TYPE_F16, PROFILER_LAYER_BACKEND, 2 * n_embd_head_v * n_head * n_kv * n_head_kv);
+            } else if (blk_suffix == "attn_output.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_embd);
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_BACKEND, n_embd);
+            } else if (blk_suffix == "ffn_gate.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_ff);
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_BACKEND, 8 * n_ff);
+                n_bytes->nb_ffn_gate_w = std::max(n_bytes->nb_ffn_gate_w, (int64_t) ggml_nbytes(cur));
+            } else if (blk_suffix == "ffn_down.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_ff);
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_BACKEND, n_embd);
+                n_bytes->nb_ffn_down_w = std::max(n_bytes->nb_ffn_down_w, (int64_t) ggml_nbytes(cur));
+            } else if (blk_suffix == "ffn_up.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_ff);
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_BACKEND, n_ff);
+            } else if (blk_suffix == "attn_q.bias" || blk_suffix == "attn_k.bias" || blk_suffix == "attn_v.bias" ||
+                       blk_suffix == "attn_output.bias" || blk_suffix == "ffn_down.bias") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, n_embd);
+            } else if (blk_suffix == "ffn_gate.bias" || blk_suffix == "ffn_up.bias") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, n_ff);
+            } else if (blk_suffix == "ffn_gate_inp.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_expert);
+            } else if (blk_suffix == "ffn_gate_exps.weight" || blk_suffix == "ffn_down_exps.weight" || blk_suffix == "ffn_up_exps.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_BACKEND, 2 * n_embd * n_ff * n_expert);
+            } else {
+                LLAMA_LOG_WARN("%s: ignoring unknown tensor '%s'\n", __func__, tensor_name.c_str());
+                ok = false;
+                continue;
+            }
+            count_n_params(n_params, cur->type,     PROFILER_LAYER_BACKEND, ggml_nelements(cur));
+            count_n_bytes (n_bytes,                 PROFILER_LAYER_BACKEND, ggml_nbytes(cur));
+        } else {
+            if (tensor_name == "token_embd.weight") {
+                count_n_params(n_params, cur->type,     PROFILER_LAYER_INPUT, ggml_nelements(cur));
+                count_n_bytes (n_bytes,                 PROFILER_LAYER_INPUT, ggml_nbytes(cur));
+                *inp_embd_dtype = cur->type;
+            } else if (tensor_name == "output_norm.weight") {
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_OUTPUT, 4 * n_embd + 1);
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_OUTPUT, n_embd);
+                count_n_params(n_params, cur->type,     PROFILER_LAYER_OUTPUT, ggml_nelements(cur));
+                count_n_bytes (n_bytes,                 PROFILER_LAYER_OUTPUT, ggml_nbytes(cur));
+            } else if (tensor_name == "output.weight") {
+                count_n_flops (n_flops,  cur->type,     PROFILER_LAYER_OUTPUT, 2 * n_embd * n_vocab);
+                count_n_flops (n_flops,  GGML_TYPE_F32, PROFILER_LAYER_OUTPUT, 5 * n_vocab);
+                count_n_params(n_params, cur->type,     PROFILER_LAYER_OUTPUT, ggml_nelements(cur));
+                count_n_bytes (n_bytes,                 PROFILER_LAYER_OUTPUT, ggml_nbytes(cur));
+                n_bytes->nb_output_w = std::max(n_bytes->nb_output_w, (int64_t) ggml_nbytes(cur));
+            } else if (tensor_name == "rope_freqs.weight") {
+                if (!rope_used) {
+                    count_n_params(n_params, cur->type,     PROFILER_LAYER_BACKEND, ggml_nelements(cur));
+                    count_n_bytes (n_bytes,                 PROFILER_LAYER_BACKEND, ggml_nbytes(cur));
+                    rope_used = true;
+                }
+            } else {
+                LLAMA_LOG_WARN("%s: ignoring unknown tensor '%s'\n", __func__, tensor_name.c_str());
+                ok = false;
+                continue;
+            }
+        }
+    }
+
+    // use average values instead of total values
+    n_flops->layer_f32_f32    = static_cast<int64_t>((double) n_flops->layer_f32_f32    / (double) n_layer);
+    n_flops->layer_f16_f32    = static_cast<int64_t>((double) n_flops->layer_f16_f32    / (double) n_layer);
+    n_flops->layer_q2k_f32    = static_cast<int64_t>((double) n_flops->layer_q2k_f32    / (double) n_layer);
+    n_flops->layer_q4k_f32    = static_cast<int64_t>((double) n_flops->layer_q4k_f32    / (double) n_layer);
+    n_flops->layer_q5k_f32    = static_cast<int64_t>((double) n_flops->layer_q5k_f32    / (double) n_layer);
+    n_flops->layer_q6k_f32    = static_cast<int64_t>((double) n_flops->layer_q6k_f32    / (double) n_layer);
+    n_flops->layer_iq2xxs_f32 = static_cast<int64_t>((double) n_flops->layer_iq2xxs_f32 / (double) n_layer);
+    n_flops->layer_q50_f32    = static_cast<int64_t>((double) n_flops->layer_q50_f32    / (double) n_layer);
+    n_flops->layer_q80_f32    = static_cast<int64_t>((double) n_flops->layer_q80_f32    / (double) n_layer);
+    n_flops->layer_iq1s_f32   = static_cast<int64_t>((double) n_flops->layer_iq1s_f32   / (double) n_layer);
+    n_flops->layer_iq4nl_f32  = static_cast<int64_t>((double) n_flops->layer_iq4nl_f32  / (double) n_layer);
+    n_flops->layer_iq1m_f32   = static_cast<int64_t>((double) n_flops->layer_iq1m_f32   / (double) n_layer);
+
+    n_params->layer_f32      = static_cast<int64_t>((double) n_params->layer_f32     / (double) n_layer);
+    n_params->layer_f16      = static_cast<int64_t>((double) n_params->layer_f16     / (double) n_layer);
+    n_params->layer_q2k      = static_cast<int64_t>((double) n_params->layer_q2k     / (double) n_layer);
+    n_params->layer_q4k      = static_cast<int64_t>((double) n_params->layer_q4k     / (double) n_layer);
+    n_params->layer_q5k      = static_cast<int64_t>((double) n_params->layer_q5k     / (double) n_layer);
+    n_params->layer_q6k      = static_cast<int64_t>((double) n_params->layer_q6k     / (double) n_layer);
+    n_params->layer_iq2xxs   = static_cast<int64_t>((double) n_params->layer_iq2xxs  / (double) n_layer);
+    n_params->layer_q50      = static_cast<int64_t>((double) n_params->layer_q50     / (double) n_layer);
+    n_params->layer_q80      = static_cast<int64_t>((double) n_params->layer_q80     / (double) n_layer);
+    n_params->layer_iq1s     = static_cast<int64_t>((double) n_params->layer_iq1s    / (double) n_layer);
+    n_params->layer_iq4nl    = static_cast<int64_t>((double) n_params->layer_iq4nl   / (double) n_layer);
+    n_params->layer_iq1m     = static_cast<int64_t>((double) n_params->layer_iq1m    / (double) n_layer);
+
+    n_bytes->nb_layer        = static_cast<int64_t>((double) n_bytes->nb_layer       / (double) n_layer);
+
+    return ok;
 }

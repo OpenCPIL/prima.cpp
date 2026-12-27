@@ -1763,6 +1763,44 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_FORCE").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
+        {"-k", "--n-cycles"}, "N",
+        string_format("number of ring cycles to output one token, 0 = the scheduler chooses (default: %d)", params.n_cycles),
+        [](common_params & params, int value) {
+            params.n_cycles = value;
+        }
+    ).set_env("LLAMA_ARG_K").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"-gm", "--gpu-mem"}, "N",
+        string_format("maximum GPU memory the auto-scheduler may use, in GiB (default: %d)", params.gpu_mem),
+        [](common_params & params, int value) {
+            params.gpu_mem = value;
+            if (value == 0) {
+                LOG_WRN("%s", "set --gpu-mem to 0 may lead to errors during workload distribution\n");
+            }
+        }
+    ).set_env("LLAMA_ARG_CUDA_MEM").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--master-priority"}, "N",
+        string_format("priority to assign workload to the master (default: %f, set 1.01 to use the master first, 0.99 to offload to the other devices)", params.master_priority),
+        [](common_params & params, const std::string & value) {
+            params.master_priority = std::stof(value);
+        }
+    ).set_env("LLAMA_ARG_MASTER_PRIORITY").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--keep-out-in-cuda"},
+        string_format("compute the output layer on CUDA (default: %s)", params.keep_out_in_cuda ? "true" : "false"),
+        [](common_params & params) {
+            params.keep_out_in_cuda = true;
+        }
+    ).set_env("LLAMA_ARG_KEEP_INP_OUT_IN_CUDA").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--keep-out-in-metal"},
+        string_format("keep the output layer weights in Metal memory (default: %s)", params.keep_out_in_metal ? "true" : "false"),
+        [](common_params & params) {
+            params.keep_out_in_metal = true;
+        }
+    ).set_env("LLAMA_ARG_KEEP_INP_OUT_IN_METAL").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"--keep"}, "N",
         string_format("number of tokens to keep from the initial prompt (default: %d, -1 = all)", params.n_keep),
         [](common_params & params, int value) {
@@ -2884,10 +2922,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             llm_add_n_cpu_ffn_overrides(value, LLM_FFN_DENSE_REGEX, params.tensor_buft_overrides);
         }
     ).set_env("LLAMA_ARG_N_CPU_FFN"));
-    GGML_ASSERT(params.n_gpu_layers < 0); // string_format would need to be extended for a default >= 0
     add_opt(common_arg(
         {"-ngl", "--gpu-layers", "--n-gpu-layers"}, "N",
-        string_format("max. number of layers to store in VRAM, either an exact number, 'auto', or 'all' (default: %s)", params.n_gpu_layers == -1 ? "auto" : "all"),
+        string_format("max. number of layers to store in VRAM, either an exact number, 'auto', or 'all' (default: %d)", params.n_gpu_layers),
         [](common_params & params, const std::string & value) {
             if (value == "auto") {
                 params.n_gpu_layers = -1;
