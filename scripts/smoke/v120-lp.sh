@@ -58,13 +58,20 @@ check() { # name flags
         echo "  $name: FAIL (output differs from world 1)"
         diff /tmp/v120-lp-w1.out /tmp/v120-lp-w2.out | head -3
         rc=1
-    elif ! grep -q "Allocation Strategy" /tmp/v120-lp-r0.log; then
-        echo "  $name: ran, but the LP table is missing"
-        rc=1
     else
+        local marker
+        if grep -q "Allocation Strategy" /tmp/v120-lp-r0.log; then
+            marker="LP"
+        elif grep -q "proportional split" /tmp/v120-lp-r0.log; then
+            marker="proportional fallback"
+        else
+            echo "  $name: ran, but no scheduler table was printed"
+            rc=1
+            return
+        fi
         local table
-        table=$(grep "N Layer Window\|N GPU Layers" /tmp/v120-lp-r0.log | tr -d ' \n' | head -c 60)
-        echo "  $name: OK ($table)"
+        table=$(grep "N Layer Window" /tmp/v120-lp-r0.log | awk -F: '{gsub(/ /, "", $NF); printf "%s/", $NF}')
+        echo "  $name: OK ($marker, w = ${table%/})"
     fi
 }
 

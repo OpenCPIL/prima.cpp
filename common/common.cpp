@@ -1749,6 +1749,9 @@ static bool assign_layers_to_device(
     (void)n_embd_k_gqa;
     (void)n_embd_v_gqa;
 
+    // the proportional split only decides the GPU layers of ranks that have a GPU
+    std::fill_n(n_gpu_layers, n_world, 0u);
+
     // assign layers according to RAM/VRAM
     for (uint32_t m = 0; m < n_world; ++m) {
         const device_info & dev = dev_info_set[m];

@@ -579,6 +579,9 @@ int llama_dist_gather_device_info(const llama_context_params * cparams,
 
     zmq::socket_t pull(zctx, zmq::socket_type::pull);
     pull.set(zmq::sockopt::linger, 0);
+    // profiling runs device benchmarks before a rank sends, so wait long; a dead rank must fail
+    // loudly instead of hanging the ring
+    pull.set(zmq::sockopt::rcvtimeo, 900000);
     pull.bind("tcp://*:" + std::to_string(cparams->data_port + 64));
 
     for (uint32_t i = 1; i < world; ++i) {

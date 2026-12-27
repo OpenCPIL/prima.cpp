@@ -2762,6 +2762,7 @@ void llama_model::set_model_params(const llama_model_params & params_new) {
         pimpl->tensor_split_owned.assign(params.tensor_split, params.tensor_split + llama_max_devices());
         params.tensor_split = pimpl->tensor_split_owned.data();
     }
+    pimpl->has_tensor_overrides = params.tensor_buft_overrides && params.tensor_buft_overrides[0].pattern;
 }
 
 void llama_model::set_n_gpu_layers(uint32_t value) {
