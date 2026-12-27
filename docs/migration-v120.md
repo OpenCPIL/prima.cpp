@@ -147,3 +147,15 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
      heuristic instead of the HiGHS LP over per-quant-type FLOPS tables;
      per-rank n_gpu_layers stays a CLI arg (-ngl), not negotiated; no
      dynamic topology rebuild / forwarder ranks / zero-layer ranks
+6. [done] cross-machine validation on srv1 (this commit):
+   - portable baseline build for the Celeron N3000 worker (GGML_NATIVE=OFF
+     plus every GGML_* SIMD option off - NATIVE=OFF alone still emits
+     AVX2/BMI2 code; SSE2-only llama-completion + libs deployed to
+     /root/prima/v120 on 172.16.29.5)
+   - world2 cross (rank 1 on srv1, master here, qwen2.5-0.5b, -lw 12,12):
+     full 16-token stream identical to local world1; worker exits
+     gracefully on the signal ring when the master finishes
+   - world3 cross (rank 1 here, rank 2 on srv1, -lw 8,8,8): identical
+   - smoke tier scripts/smoke/v120-world2-cross.sh (ssh launch must use
+     a nested bash -c daemon so the connection closes; plain
+     setsid nohup keeps the ssh session open until the worker exits)
