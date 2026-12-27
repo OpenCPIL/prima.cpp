@@ -1123,6 +1123,19 @@ struct llama_model_base : public llama_model {
     const int TENSOR_NO_SCALE;
 
     explicit llama_model_base(const llama_model_params & params);
+
+    // distributed windowed loading (llama_model_params n_world/rank/n_layer_window):
+    //   tensors of layers not owned by this rank are not created, not allocated and not read
+    void dist_setup(llama_model_loader & ml);
+    bool dist_tensor_owned(const LLM_TN_IMPL & tn, int flags) const;
+
+    bool     dist_active = false; // model_params carry a valid cyclic window layout
+    bool     dist_tied   = false; // the file has no output.weight, lm_head aliases token_embd
+    uint32_t dist_cycle  = 0;     // S = sum(n_layer_window)
+    uint32_t dist_prefix = 0;     // this rank's block offset inside a cycle (walk starts at 1)
+    uint32_t dist_w      = 0;     // this rank's layers per cycle
+    uint32_t dist_rank   = 0;
+    uint32_t dist_nworld = 1;
     virtual ~llama_model_base() = default;
 
     ggml_tensor * create_tensor(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);

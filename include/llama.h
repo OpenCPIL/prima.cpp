@@ -342,6 +342,16 @@ extern "C" {
         enum llama_split_mode split_mode; // how to split the model across multiple GPUs
         enum llama_load_mode  load_mode;  // how to load the model
 
+        // distributed inference (world > 1): load only the tensors of the layers owned by this
+        // rank - the window is derived from n_layer_window exactly as in llama_context_params
+        // (see the note there) and the two copies must match. token_embd loads on the rank owning
+        // layer 0 (plus the master when the model ties output to the embedding), output_norm and
+        // output load on the master only. n_gpu_layers counts this rank's layers at the head of
+        // each cycle block (upstream prima.cpp semantics) instead of the global tail
+        int32_t  n_world; // 0 or 1 = load the full model
+        int32_t  rank;
+        uint32_t n_layer_window[LLAMA_MAX_WORLD];
+
         enum llama_lazy_mode lazy_mode; // on-demand reading of tensors marked by the arch
 
         // the GPU that is used for the entire model when split_mode is LLAMA_SPLIT_MODE_NONE

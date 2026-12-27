@@ -137,6 +137,32 @@ struct llama_context {
     // distributed inference (world > 1) - see src/llama-dist.h
     //
 
+    // cyclic piped-ring: a dedicated backend scheduler and graph result per stage - mirrors the
+    //   per-subgraph schedulers of upstream prima.cpp (lctx.sched[i]). sharing the main scheduler
+    //   across stage graphs that alternate inside one decode() mis-allocates the compute buffers
+    //   on Vulkan (CPU-only runs stay bit-exact, GPU runs drift)
+    struct dist_stage_ctx {
+        ggml_backend_sched_ptr sched;
+        llm_graph_result_ptr   res;
+    };
+
+    std::vector<dist_stage_ctx> dist_stage;
+
+    // the scheduler currently computing, when a stage scheduler is active (see sched_cur())
+    ggml_backend_sched_t sched_stage_active = nullptr;
+
+    ggml_backend_sched_t sched_cur() const {
+        return sched_stage_active != nullptr ? sched_stage_active : sched.get();
+    }
+
+    llm_graph_result * process_ubatch_stage(
+                const llama_ubatch & ubatch,
+                    llm_graph_type   gtype,
+            llama_memory_context_i * mctx,
+                       ggml_status & ret,
+                    size_t           si,
+                       bool          apply_mem);
+
     // queue a KV-cache op for broadcast on the next decode (master rank only)
     void dist_queue_op(const llama_dist_msg::op & op) { dist_ops_pending.push_back(op); }
 
@@ -327,7 +353,9 @@ public:
     llm_graph_result * get_gf_res_reserve() const;
 
     // returns the result of ggml_backend_sched_graph_compute_async execution
-    ggml_status graph_compute(ggml_cgraph * gf, bool batched);
+    // sync_submit waits for completion inside the call (used by the cyclic ring stages, see
+    //   process_ubatch_stage - the deferred async flush interleaves badly with per-stage buffers)
+    ggml_status graph_compute(ggml_cgraph * gf, bool batched, bool sync_submit = false);
 
     // reserve a graph with a dummy ubatch of the specified size
     ggml_cgraph * graph_reserve(
@@ -370,6 +398,9 @@ private:
 
     // wait until the parent and the other children, which share the compute buffers, are done with them
     void sched_sync_family();
+
+    // create a scheduler for a ring stage (see dist_stage_ctx)
+    ggml_backend_sched_ptr dist_stage_sched_new();
 
     // ggml_backend_sched copy callback, copies only the experts used by MUL_MAT_ID and updates the MoE cache
     static bool sched_copy_experts(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data);

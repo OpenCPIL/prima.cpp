@@ -217,3 +217,19 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
      FULL=1 adds Llama-3.2-1B k=2/4 and Qwen3.5-2B k=2 - bit-identical);
      all older tiers (world2/3, auto, hetero-Vulkan, server-local/extra,
      qwen35, gemma4, window-archs) re-run green
+
+10. [done] windowed weight loading (master F3):
+   - llama_model_params gained n_world/rank/n_layer_window; create_tensor
+     skips tensors of non-owned layers, NextN tensors stay on the master,
+     token_embd loads on the rank owning layer 0 (plus the master when the
+     model ties output to it, and on all ranks for the gemma4 dual PLE path)
+   - n_gpu_layers on a distributed rank counts the head of every cycle block
+     (upstream prima semantics)
+   - done_getting_tensors(partial) accepts the reduced tensor set
+   - measured: qwen2.5-0.5b 463 MiB -> master 253.6 MiB + worker 209.4 MiB
+   - discovered while validating this on Vulkan: executing ring stages
+     through the async submit path corrupts quantized weights (bit-exact on
+     CPU and f16, garbage on Q4+VK); ring stages now use a dedicated backend
+     scheduler per stage with a synchronous ggml_backend_sched_graph_compute
+     (process_ubatch_stage) - Q4 k=2 world2/world3 and the GPU-worker +
+     CPU-master mix are bit-identical again

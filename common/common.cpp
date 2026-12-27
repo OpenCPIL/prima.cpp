@@ -1795,6 +1795,16 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     mparams.use_extra_bufts = !params.no_extra_bufts;
     mparams.no_host         = params.no_host;
 
+    // distributed inference: load only this rank's window of layer tensors. the auto-scheduler
+    //   negotiates the window after model load, so it keeps the full load here (stage 5 will
+    //   switch it to a two-phase metadata -> schedule -> tensors path)
+    if (params.n_world > 1 && params.n_layer_window[0] != 0) {
+        mparams.n_world = params.n_world;
+        mparams.rank    = params.rank;
+
+        std::copy(params.n_layer_window.begin(), params.n_layer_window.end(), mparams.n_layer_window);
+    }
+
     if (params.kv_overrides.empty()) {
         mparams.kv_overrides = NULL;
     } else {

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <climits>
 #include <cfloat>
 #include <cstdint>
 #include <cstdlib>
@@ -1875,6 +1876,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     this->ml = &ml; // to be used by create_tensor() and load_arch_tensors()
 
+    dist_setup(ml); // distributed windowed tensor loading
+
     if (ml.use_mmap && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
         for (const auto & dev : devices) {
             ggml_backend_dev_props props;
@@ -1954,8 +1957,34 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
     const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
+
+    // distributed: n_gpu_layers counts this rank's layers at the head of every cycle block
+    const int32_t trunk_n   = (int32_t) hparams.n_layer();
+    const int     n_gpu_eff = n_gpu_layers < 0 ? INT_MAX : n_gpu_layers;
+
     auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
         const bool is_swa = il < n_layer_all && hparams.is_swa(il);
+
+        if (dist_active && !devices.empty()) {
+            bool gpu;
+            if (il < trunk_n) {
+                const uint32_t pos = (uint32_t) il % dist_cycle;
+                gpu = pos >= dist_prefix && pos < dist_prefix + dist_w && (pos - dist_prefix) < (uint32_t) std::max(n_gpu_eff, 0) && n_gpu_layers >= 0;
+                if (n_gpu_layers < 0) gpu = pos >= dist_prefix && pos < dist_prefix + dist_w; // all
+            } else if (il == n_layer_all) {
+                gpu = dist_rank == 0 && (n_gpu_layers < 0 || n_gpu_eff >= dist_w);
+            } else {
+                gpu = dist_rank == 0; // NextN blocks stay on the master
+            }
+            if (!gpu) {
+                LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(cpu_dev), is_swa);
+                return {cpu_dev, &pimpl->cpu_buft_list};
+            }
+            auto * dev = devices.back().dev;
+            LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(dev), is_swa);
+            return {dev, &pimpl->gpu_buft_list.at(dev)};
+        }
+
         if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
             LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(cpu_dev), is_swa);
             return {cpu_dev, &pimpl->cpu_buft_list};
@@ -2013,7 +2042,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         post_arch_tensors(ml);
     }
 
-    ml.done_getting_tensors();
+    ml.done_getting_tensors(/* partial = */ dist_active);
 
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
@@ -2537,7 +2566,102 @@ void llama_model_base::load_tensors_hadamard() {
             __func__, hdmd.rot.size() + hdmd.inv.size(), hdmd.inv.size(), rotations.size(), sign_tensors.size());
 }
 
+void llama_model_base::dist_setup(llama_model_loader & ml) {
+    dist_active = false;
+    const uint32_t nw = params.n_world > 0 ? (uint32_t) params.n_world : 1u;
+
+    const int32_t  trunk = (int32_t) hparams.n_layer();
+
+    if (nw <= 1 || trunk <= 0) {
+        return;
+    }
+
+    uint32_t S = 0;
+    for (uint32_t r = 0; r < nw; ++r) {
+        S += params.n_layer_window[r];
+    }
+
+    if (S == 0 || (uint32_t) trunk % S != 0 || (uint32_t) params.rank >= nw || params.n_layer_window[params.rank] == 0) {
+        LLAMA_LOG_WARN("%s: ignoring an invalid distributed window for tensor loading (rank = %d, sum = %u, n_layer = %d)\n",
+                __func__, params.rank, S, trunk);
+        return;
+    }
+
+    dist_active = true;
+    dist_nworld = nw;
+    dist_rank   = (uint32_t) params.rank;
+    dist_cycle  = S;
+    dist_w      = params.n_layer_window[params.rank];
+    dist_prefix = (uint32_t) llama_dist_stage(dist_rank, dist_nworld, params.n_layer_window, 0).lo % S;
+
+    const auto tn = LLM_TN(arch);
+    dist_tied = ml.get_tensor_meta(tn(LLM_TENSOR_OUTPUT, "weight").str().c_str()) == nullptr;
+
+    LLAMA_LOG_INFO("%s: distributed windowed load: rank %u of %u, block = [%u, %u) per cycle of %u, tied output = %d\n",
+            __func__, dist_rank, dist_nworld, dist_prefix, dist_prefix + dist_w, dist_cycle, (int) dist_tied);
+}
+
+// true when this rank must materialize the tensor (see llama_model_params dist fields)
+bool llama_model_base::dist_tensor_owned(const LLM_TN_IMPL & tn, int flags) const {
+    if (!dist_active) {
+        return true;
+    }
+
+    const int32_t trunk = (int32_t) hparams.n_layer();
+    bool owned;
+
+    switch (tn.tensor) {
+        case LLM_TENSOR_TOKEN_EMBD:
+            if (flags & llama_model_loader::TENSOR_DUPLICATED) {
+                owned = dist_rank == 0 && dist_tied; // the tied lm_head alias
+            } else if (arch == LLM_ARCH_GEMMA4 || arch == LLM_ARCH_GEMMA4_ASSISTANT) {
+                // dual-batch archs (gemma4 PLE) feed token ids next to the hidden state on
+                //   every ring stage, so their embedding table must exist on all ranks
+                owned = true;
+            } else {
+                // the rank owning layer 0 computes the input embeddings; the master needs the
+                //   table only when the model ties output to it
+                owned = (dist_rank != 0 && dist_prefix == 0) || (dist_rank == 0 && dist_tied);
+            }
+            break;
+        case LLM_TENSOR_OUTPUT_NORM:
+        case LLM_TENSOR_OUTPUT:
+            owned = dist_rank == 0;
+            break;
+        // global tensors that the loaders anchor to blk.0 (bid = 0 in create_tensor): they are
+        //   used by every layer, so every rank needs them
+        case LLM_TENSOR_TOKEN_EMBD_NORM:
+        case LLM_TENSOR_TOKEN_EMBD_PROJ:
+        case LLM_TENSOR_PER_LAYER_MODEL_PROJ:
+        case LLM_TENSOR_PER_LAYER_PROJ_NORM:
+        case LLM_TENSOR_PER_LAYER_TOKEN_EMBD:
+        case LLM_TENSOR_RES_SCALE_IN:
+        case LLM_TENSOR_DEC_FFN_UP:
+            owned = true;
+            break;
+        default:
+            if (tn.bid >= 0 && tn.bid < trunk) {
+                owned = llama_dist_owned(dist_rank, dist_nworld, params.n_layer_window, trunk, tn.bid);
+            } else if (tn.bid >= trunk) {
+                // NextN / router blocks: draft contexts live on the master rank only
+                owned = dist_rank == 0;
+            } else {
+                owned = true; // other global tensors (cvec, pos_embd, class_embd, ...) load everywhere
+            }
+    }
+
+    if (!owned && getenv("LLAMA_DIST_SKIP_LOG") != nullptr) {
+        LLAMA_LOG_WARN("%s: skip tensor '%s' on rank %u\n", __func__, tn.str().c_str(), dist_rank);
+    }
+
+    return owned;
+}
+
 ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+    if (!dist_tensor_owned(tn, flags)) {
+        return nullptr;
+    }
+
     const buft_list_t * buft_list_layer = nullptr;
     if (tn.bid != -1) {
         // blocks that are not model layers (e.g. the blocks of a head) go with the output
@@ -3751,6 +3875,9 @@ llama_model_params llama_model_default_params() {
         /*.n_gpu_layers                =*/ -1,
         /*.split_mode                  =*/ LLAMA_SPLIT_MODE_LAYER,
         /*.load_mode                   =*/ LLAMA_LOAD_MODE_AUTO,
+        /*.n_world                     =*/ 1,
+        /*.rank                        =*/ 0,
+        /*.n_layer_window              =*/ { 0 },
         /*.lazy_mode                   =*/ LLAMA_LAZY_MODE_AUTO,
         /*.main_gpu                    =*/ 0,
         /*.tensor_split                =*/ nullptr,

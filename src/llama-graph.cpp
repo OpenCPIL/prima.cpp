@@ -2908,6 +2908,43 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // we use ggml_build_forward_order to make the GET_ROWS ops stick at the beginning of the compute graph
     // this way the embeddings remain in the host buffer, and the GET_ROWS run before any other computations
     {
+        // a distributed rank that does not own layer 0 has no token_embd table loaded (see
+        //   llama_model_base::dist_tensor_owned): rows always arrive as raw embeddings. build a
+        //   single-path graph instead of a select whose dead branches would alias inp->embd - a
+        //   placeholder consumer of the selected input tensor changes its ggml-alloc treatment
+        //   and breaks the host copy in set_inputs
+        if (tok_embd == nullptr) {
+            GGML_ASSERT(!ubatch.is_mixed() && "token rows require the token embedding table");
+            GGML_ASSERT(cparams.n_world > 1 && "tok_embd missing outside distributed window load");
+
+            ggml_tensor * cur = inp->embd;
+
+            if (out_raw_embd) {
+                *out_raw_embd = cur;
+            }
+
+            if (n_embd_inp != n_embd) {
+                cur = ggml_view_2d(ctx0, cur, n_embd, n_tokens, cur->nb[1], 0);
+            }
+
+            res->t_inp_embd = cur;
+
+            if (hparams.f_embedding_scale != 0.0f) {
+                if (!ggml_is_contiguous(cur)) {
+                    cur = ggml_cont(ctx0, cur);
+                }
+                cur = ggml_scale(ctx0, cur, hparams.f_embedding_scale);
+            }
+
+            cb(cur, "embd", -1);
+
+            res->add_input(std::move(inp));
+
+            ggml_build_forward_expand(gf, cur);
+
+            return cur;
+        }
+
         embd0 = ggml_get_rows(ctx0, tok_embd, inp->tokens);
         ggml_build_forward_order(gf, embd0);
 
@@ -2927,6 +2964,10 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // TODO: when lora is active, this is likely going to cause issues similar to https://github.com/ggml-org/llama.cpp/pull/30160
     //       need to add lora tests and refactor the logic to make the lora GET_ROWS go at the front of the graph
     auto build_tok = [&](ggml_tensor * cur, ggml_tensor * ids) {
+        if (tok_embd == nullptr) {
+            return cur; // no embedding table on this rank, the placeholder is the value itself
+        }
+
         // a Hadamard-latent table stores rotated rows: restore the primal basis, h = s * (H z)
         if (hdmd) {
             if (const auto it = hdmd->inv.find(tok_embd); it != hdmd->inv.end()) {

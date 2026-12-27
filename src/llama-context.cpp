@@ -998,6 +998,21 @@ void llama_context::sched_new(const sched_params & params) {
     sched_params_cur = params;
 }
 
+ggml_backend_sched_ptr llama_context::dist_stage_sched_new() {
+    // share the compute buffers with the main scheduler - on Vulkan a second independent scheduler
+    //   re-packs the quantized weights into its own buffers and the graphs then race over the
+    //   weight tensor data pointers (GGML_VK_DISABLE_ASYNC makes it benign, f16 models are immune,
+    //   a child scheduler shares the parent state instead)
+    ggml_backend_sched_t s = ggml_backend_sched_new_child(sched.get(),
+            backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), (size_t) graph_max_nodes(),
+            cparams.pipeline_parallel, cparams.op_offload);
+
+    ggml_backend_sched_set_copy_callback(s, sched_copy_experts, this);
+    ggml_backend_sched_set_realloc_callback(s, sched_graph_realloc, this);
+
+    return ggml_backend_sched_ptr(s);
+}
+
 std::vector<std::pair<ggml_backend_t, size_t>> llama_context::moe_cache_borrow_reserve(const llama_memory_context_i * mctx) {
     std::vector<std::pair<ggml_backend_t, size_t>> res;
 
@@ -2238,6 +2253,76 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     return res;
 }
 
+// run one ring stage on the dedicated scheduler/result of slot si - always rebuilds the graph,
+// the alternating windows of the cyclic walk make reuse bookkeeping useless (see dist_stage_ctx)
+llm_graph_result * llama_context::process_ubatch_stage(const llama_ubatch & ubatch, llm_graph_type gtype,
+        llama_memory_context_i * mctx, ggml_status & ret, size_t si, bool apply_mem) {
+    GGML_ASSERT(si < dist_stage.size());
+
+    dist_stage_ctx & stg = dist_stage[si];
+
+    if (apply_mem && mctx && !mctx->apply()) {
+        LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
+        ret = GGML_STATUS_FAILED;
+        return nullptr;
+    }
+
+    auto * res = stg.res.get();
+
+    res->reset();
+
+    // the previous ring stage may still be executing asynchronously (Vulkan submits the command
+    //   buffer on first read): drain it before resetting the scheduler, freeing the buffers and
+    //   re-writing the input tensors of the next stage
+    ggml_backend_sched_synchronize(stg.sched.get());
+
+    for (auto & backend : backends) {
+        ggml_backend_synchronize(backend.get());
+    }
+
+    ggml_backend_sched_reset(stg.sched.get());
+    ggml_backend_sched_set_eval_callback(stg.sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+
+    const auto gparams = graph_params(res, ubatch, mctx, gtype);
+
+    ggml_cgraph * gf;
+    try {
+        gf = model.build_graph(gparams);
+    } catch (const std::exception & err) {
+        LLAMA_LOG_ERROR("%s: failed to build graph: %s\n", __func__, err.what());
+        gf = nullptr;
+    }
+
+    if (!gf) {
+        LLAMA_LOG_ERROR("%s: failed to initialize stage graph\n", __func__);
+        ret = GGML_STATUS_FAILED;
+        return nullptr;
+    }
+
+    if (!ggml_backend_sched_alloc_graph(stg.sched.get(), gf)) {
+        LLAMA_LOG_ERROR("%s: failed to allocate stage graph\n", __func__);
+        if (moe_cache) {
+            moe_cache->borrow_invalidate();
+        }
+        ret = GGML_STATUS_ALLOC_FAILED;
+        return nullptr;
+    }
+
+    res->set_inputs(&ubatch);
+
+    // synchronous submit: the deferred async flush of the regular path interleaves badly with the
+    //   per-stage buffer reuse of the ring walk on Vulkan (bit-exact on CPU, garbage for Q4 GPU)
+    const auto status = graph_compute(gf, ubatch.n_tokens > 1, /* sync_submit = */ true);
+    if (status != GGML_STATUS_SUCCESS) {
+        LLAMA_LOG_ERROR("%s: stage graph compute failed, status = %d\n", __func__, status);
+        ret = status;
+        return nullptr;
+    }
+
+    ret = GGML_STATUS_SUCCESS;
+    return res;
+}
+
 int llama_context::encode(const llama_batch_ext & batch_inp) {
     if (batch_inp.tokens.empty()) {
         LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
@@ -2800,6 +2885,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         //if (n_past%100 == 0) {
         //    ggml_graph_dump_dot(gf, NULL, "llama.dot");
         //}
+        if ((cparams.n_world > 1 || getenv("V120_DOTDUMP_FORCE")) && getenv("V120_DOTDUMP")) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s-r%u-w%d-%d.dot", getenv("V120_DOTDUMP"), cparams.rank, cparams.window_lo, cparams.window_hi);
+            FILE * df = fopen(path, "w");
+            if (df) {
+                ggml_graph_dump_dot(res->get_gf(), nullptr, path);
+                fclose(df);
+            }
+        }
 
         auto * t_logits  = res->get_logits();
         auto * t_embd    = cparams.embeddings       ? res->get_embd()     : nullptr;
@@ -2813,7 +2907,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         // extract logits
         if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
-            ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
+            ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched_cur(), t_logits);
             GGML_ASSERT(backend_res != nullptr);
             GGML_ASSERT(logits.data != nullptr);
 
@@ -2830,7 +2924,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (embd.data && t_embd_span) {
             output_embd_spans(ubatch, t_embd_span);
         } else if (embd.data && t_embd && n_outputs > 0) {
-            ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd);
+            ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched_cur(), t_embd);
             GGML_ASSERT(backend_embd != nullptr);
 
             switch (cparams.pooling_type) {
@@ -2900,7 +2994,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
             // the device buffer replaces the host extraction, see build_h_nextn_dev()
             if (embd_nextn.data && t_h_nextn && n_rows > 0 && cparams.pooling_type == LLAMA_POOLING_TYPE_NONE && !write_h_nextn) {
-                ggml_backend_t backend_h = ggml_backend_sched_get_tensor_backend(sched.get(), t_h_nextn);
+                ggml_backend_t backend_h = ggml_backend_sched_get_tensor_backend(sched_cur(), t_h_nextn);
                 GGML_ASSERT(backend_h != nullptr);
 
                 const uint32_t n_embd  = hparams.n_embd_out();
@@ -2923,15 +3017,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const auto stride = n_vocab;
 
             // async copy the sampling data from the backend to the host
-            copy_tensor_async_rows(res->t_sampled,        sampling.sampled,    1,      n_outputs_prev, sched.get());
-            copy_tensor_async_rows(res->t_sampled_logits, sampling.logits,     stride, n_outputs_prev, sched.get(), &sampling.logits_count);
-            copy_tensor_async_rows(res->t_sampled_probs,  sampling.probs,      stride, n_outputs_prev, sched.get(), &sampling.probs_count);
-            copy_tensor_async_rows(res->t_candidates,     sampling.candidates, stride, n_outputs_prev, sched.get(), &sampling.candidates_count);
+            copy_tensor_async_rows(res->t_sampled,        sampling.sampled,    1,      n_outputs_prev, sched_cur());
+            copy_tensor_async_rows(res->t_sampled_logits, sampling.logits,     stride, n_outputs_prev, sched_cur(), &sampling.logits_count);
+            copy_tensor_async_rows(res->t_sampled_probs,  sampling.probs,      stride, n_outputs_prev, sched_cur(), &sampling.probs_count);
+            copy_tensor_async_rows(res->t_candidates,     sampling.candidates, stride, n_outputs_prev, sched_cur(), &sampling.candidates_count);
         }
 
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
     } while (mctx->next());
+
+    // the last ring stage's scheduler stays active through the extraction block above
+    sched_stage_active = nullptr;
 
     if (layer_inp_dev && ev_layer_inp_written) {
         ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
@@ -3207,7 +3304,7 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
         const size_t dst_offset = token_offset * row_floats;
         GGML_ASSERT(dst_offset + nfloats <= embd_layer_inp[il].size);
 
-        ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched.get(), t);
+        ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched_cur(), t);
         GGML_ASSERT(backend != nullptr);
         // Tensor-split backends require a zero source offset.
         ggml_backend_tensor_get_async(backend, t, embd_layer_inp[il].data + dst_offset, 0, nbytes);
@@ -3483,7 +3580,7 @@ llm_graph_params llama_context::graph_params(
         /*.cparams     =*/ cparams,
         /*.ubatch      =*/ ubatch,
         /*.gtype       =*/ gtype,
-        /*.sched       =*/ sched.get(),
+        /*.sched       =*/ sched_cur(),
         /*.backend_cpu =*/ backend_cpu,
         /*.cvec        =*/ cvec.get(),
         /*.loras       =*/ loras.get(),
@@ -3523,7 +3620,8 @@ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph 
 
 ggml_status llama_context::graph_compute(
             ggml_cgraph * gf,
-                   bool   batched) {
+                   bool   batched,
+                   bool   sync_submit) {
     int n_threads        = batched ? cparams.n_threads_batch : cparams.n_threads;
     ggml_threadpool_t tp = batched ? threadpool_batch        : threadpool;
 
@@ -3545,13 +3643,15 @@ ggml_status llama_context::graph_compute(
 
     copy_experts.reset();
 
-    auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
+    auto status = sync_submit
+        ? ggml_backend_sched_graph_compute(sched_cur(), gf)
+        : ggml_backend_sched_graph_compute_async(sched_cur(), gf);
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
     }
 
     // stop polling while the other backends wrap up
-    if (tp != nullptr && pause_fn != nullptr && ggml_backend_sched_get_n_splits(sched.get()) > 1) {
+    if (tp != nullptr && pause_fn != nullptr && ggml_backend_sched_get_n_splits(sched_cur()) > 1) {
         pause_fn(tp);
     }
 
@@ -3580,7 +3680,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
     }
 
     // with n_copies > 1, the scheduler shares one device copy across splits, so later passes would miss experts
-    if (ggml_backend_sched_get_n_copies(lctx->sched.get()) > 1) {
+    if (ggml_backend_sched_get_n_copies(lctx->sched_cur()) > 1) {
         return false;
     }
 
@@ -3671,7 +3771,7 @@ llm_graph_cb llama_context::graph_get_cb() const {
                 for (const auto & backend : backends) {
                     if (ggml_backend_get_device(backend.get()) == dev_layer) {
                         if (ggml_backend_supports_op(backend.get(), cur)) {
-                            ggml_backend_sched_set_tensor_backend(sched.get(), cur, backend.get());
+                            ggml_backend_sched_set_tensor_backend(sched_cur(), cur, backend.get());
                         }
                     }
                 }
@@ -5663,7 +5763,7 @@ void llama_context::extract_stage_hidden(const llm_graph_result * res, int32_t l
     const int64_t n_embd = model.hparams.n_embd;
     GGML_ASSERT((int64_t) ggml_nelements(t) == n_tokens*n_embd && "cyclic stage boundary rows do not match");
 
-    ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched.get(), t);
+    ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched_cur(), t);
     GGML_ASSERT(backend != nullptr);
 
     dst.resize((size_t) (n_tokens*n_embd));
@@ -5709,6 +5809,42 @@ llm_graph_result * llama_context::process_ubatch_cyclic(
     fwd.ops.clear();
 
     const int32_t n_outputs_batch = n_outputs;
+
+    // one dedicated scheduler + graph result per ring stage
+    if ((int32_t) dist_stage.size() != k) {
+        dist_stage.clear();
+
+        for (int32_t cc = 0; cc < k; ++cc) {
+            dist_stage_ctx s;
+            s.sched = dist_stage_sched_new();
+            s.res   = std::make_unique<llm_graph_result>(graph_max_nodes());
+
+            dist_stage.push_back(std::move(s));
+        }
+
+        // run the full sched_reserve() pass once per stage window: the Vulkan backend sizes and
+        // pre-processes its compute buffers during reservation, and allocating a stage graph on an
+        // un-reserved scheduler produces garbage inputs (CPU is agnostic to the difference)
+        const int32_t win_lo_save = cparams.window_lo;
+        const int32_t win_hi_save = cparams.window_hi;
+        auto sched_save = std::move(sched);
+
+        for (int32_t cc = 0; cc < k; ++cc) {
+            const llama_dist_windows stg = llama_dist_stage(cparams.rank, cparams.n_world, cparams.n_layer_window.data(), cc);
+
+            cparams.window_lo = stg.lo;
+            cparams.window_hi = stg.hi;
+
+            sched = std::move(dist_stage[cc].sched);
+            sched_reserve();
+            dist_stage[cc].sched = std::move(sched);
+        }
+
+        sched = std::move(sched_save);
+
+        cparams.window_lo = win_lo_save;
+        cparams.window_hi = win_hi_save;
+    }
 
     llm_graph_result * res = nullptr;
 
@@ -5789,7 +5925,11 @@ llm_graph_result * llama_context::process_ubatch_cyclic(
         //   boundary hidden state, exactly like the worker stages
         n_outputs = cc + 1 < k ? 0 : n_outputs_batch;
 
-        res = process_ubatch(u, gtype, mctx, ret, /* apply_mem = */ cc == 0);
+        // all backend lookups of this stage (compute, hidden extraction, caller-side logits) go
+        //   through the stage scheduler until the next stage activates
+        sched_stage_active = dist_stage[cc].sched.get();
+
+        res = process_ubatch_stage(u, gtype, mctx, ret, (size_t) cc, /* apply_mem = */ cc == 0);
         if (res == nullptr) {
             n_outputs = n_outputs_batch;
             return nullptr;
@@ -5800,6 +5940,8 @@ llm_graph_result * llama_context::process_ubatch_cyclic(
         }
 
         extract_stage_hidden(res, st.hi, n_rows, fwd.hidden);
+
+
 
         fwd.stage = cc + (master ? 1 : 0);
 
@@ -5973,6 +6115,7 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
             msg.hidden.assign(hid, hid + (size_t) msg.n_tokens*n_embd);
 
             msg.hello = 0;
+
 
             llama_dist_send(this, msg);
         }
