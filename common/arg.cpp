@@ -1680,7 +1680,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_N_WORLD"));
     add_opt(common_arg(
-        {"--rank", "--my-rank"}, "N",
+        {"-r", "--rank", "--my-rank"}, "N",
         string_format("my rank for distributed inference, 0 = master (default: %d)", params.rank),
         [](common_params & params, int value) {
             params.rank = value;
@@ -1728,12 +1728,12 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MASTER_IP"));
     add_opt(common_arg(
-        {"-nip", "--next", "--next-ip"}, "IPAddress",
+        {"-nip", "--next", "--next-node", "--next-ip", "--next-node-ip"}, "IPAddress",
         string_format("ip address of the next node in the ring (default: %s)", params.next_node_ip.c_str()),
         [](common_params & params, const std::string & value) {
             params.next_node_ip = value;
         }
-    ).set_env("LLAMA_ARG_NEXT_IP"));
+    ).set_env("LLAMA_ARG_NEXT_NODE_IP"));
     add_opt(common_arg(
         {"--data-port"}, "N",
         string_format("data port base for distributed inference (default: %d)", params.data_port),
@@ -1754,7 +1754,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.dist_prefetch = true;
         }
-    ).set_env("LLAMA_ARG_PREFETCH").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    ).set_env("LLAMA_ARG_UNLOAD").set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
         {"--force"},
         string_format("with --prefetch, fault the prefetched pages in (default: %s)", params.dist_force ? "true" : "false"),
