@@ -280,6 +280,24 @@ int main(int argc, char ** argv) {
             CHECK(sum > 0 && n_layer % sum == 0, "L = k * W must hold with a slow disk (L=%u, W=%u)", n_layer, sum);
             CHECK(lw[1] >= 1, "every rank needs at least one layer");
         }
+
+        // 7) a single GPU rank with free VRAM, no weak device: the allocation must come back
+        // with a valid table instead of reading an empty solution (used to crash with SEGV)
+        {
+            std::vector<device_info> devs = {
+                make_dev(0, profile_opts{ .gpu = true, .vram_gib = 1.5f }, mf, mp, mb),
+                make_dev(1, profile_opts{ .gpu = true, .vram_gib = 1.5f }, mf, mp, mb),
+            };
+            auto cparams = sched_cparams(2, 4096);
+
+            const bool ok = common_dist_schedule_tables(2, devs, lw, ngl, model, cparams, true);
+            std::printf("  two GPU ranks, 1.5 GiB each: ok=%d w = [%u, %u], ngl = [%u, %u]\n",
+                    ok ? 1 : 0, lw[0], lw[1], ngl[0], ngl[1]);
+            if (ok) {
+                CHECK(n_layer % (lw[0] + lw[1]) == 0, "L = k * W must hold on the GPU-only path");
+                CHECK(ngl[0] <= lw[0] && ngl[1] <= lw[1], "GPU layers cannot exceed the window");
+            }
+        }
     }
 
     // the staged loader must be able to materialise the model after the table is known

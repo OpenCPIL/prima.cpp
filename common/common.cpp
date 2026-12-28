@@ -1646,8 +1646,11 @@ static bool assign_layers_to_device(
             final_solution = rollback_solution;
             final_k = rollback_k;
 
+            if (final_solution.size() != n_world * 2) {
+                return false;
+            }
+
             // update w[m] and n[m]
-            GGML_ASSERT(final_solution.size() == n_world * 2 && "Invalid solution\n");
             std::copy(final_solution.begin(), final_solution.begin() + n_world, w.begin());
             std::copy(final_solution.begin() + n_world, final_solution.end(), n.begin());
 
@@ -1702,11 +1705,12 @@ static bool assign_layers_to_device(
             if (worst_device != -1) {
                 M4_force[worst_device] = true;
                 LOG_INF("Forcing device %d (disk speed %.2f GB/s) into M4\n", worst_device, worst_speed);
-            } else {
-                LOG_INF("Infeasible solution detected but no device can be forced into M4\n");
+                continue;
             }
 
-            continue;
+            // every device is already in M4: nothing left to force, accept this allocation.
+            // without this the loop may exit through assign_sets() with final_solution still empty
+            LOG_INF("Infeasible solution detected but no device can be forced into M4, accepting the current allocation\n");
         }
 
         // update w[m] and n[m]
@@ -1721,6 +1725,11 @@ static bool assign_layers_to_device(
         final_solution = best_solution;
 
         if (solution_unchanged) break;
+    }
+
+    if (final_solution.size() != n_world * 2) {
+        LOG_WRN("%s: the LP produced no allocation for %u devices\n", __func__, n_world);
+        return false;
     }
 
     LOG_INF("\n----- Allocation Strategy (by HiGHS) -----\n");
