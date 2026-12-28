@@ -432,3 +432,28 @@ no-HiGHS) OK; `v120-lp-vk` OK; `v120-topo` OK; `v120-topo-vk` OK;
 `v120-fallback` OK; `v120-ring-race` OK; `v120-cycles`, `v120-prefetch`,
 `v120-window-archs`, `v120-world2-local`, `v120-world2-hetero`,
 `v120-server-local`, `v120-server-extra` OK.
+
+## 14. Stage 7: CLI/defaults parity (F7) and the Makefile shim (F8)
+
+F7: the distributed flags and their env names follow upstream prima.cpp.
+`-r` aliases `--rank`; `--next-node` and `--next-node-ip` alias `-nip`; env
+names are `LLAMA_ARG_NEXT_NODE_IP` and `LLAMA_ARG_UNLOAD` (prefetch). `--next-ip`
+stays as an extra alias. Defaults were compared with upstream and match. Tier
+`v120-args.sh`: help output, a two-rank run with the long flags only and a
+two-rank run with the env variables only; both bit-exact with world 1.
+
+F8: the Makefile is a shim over CMake. `USE_HIGHS=1` sets `LLAMA_USE_HIGHS=ON`,
+`GGML_CUDA=1` sets `GGML_CUDA=ON`, `LLAMA_NO_METAL=1` sets `GGML_METAL=OFF`,
+`LLAMA_DEBUG=1` selects the Debug build type, `CMAKE_ARGS` passes through,
+`BUILD_DIR` picks the directory (default `build`), parallel jobs are capped at
+12. Checked: `make BUILD_DIR=build-make USE_HIGHS=1 LLAMA_NO_METAL=1 LLAMA_DEBUG=1`
+from a clean directory builds `llama-cli`, `llama-completion` and `llama-server`;
+the cache has the expected options; HiGHS is linked; the binaries carry debug
+sections. `GGML_CUDA=1` reaches CMake as `-DGGML_CUDA=ON`; the configure then
+stops here without `nvcc`, so the CUDA build is not verified on this host and
+stays a known unverified path in the PR matrix.
+
+Regression on HEAD (after the arg and Makefile changes; `build`, `build-vk`,
+`build-nohighs`, `build-srv1` rebuilt; srv1 md5 checked): `v120-args`,
+`v120-lp` (HiGHS and no-HiGHS), `v120-world2-local`, `v120-topo-cross`,
+`v120-world2-cross-auto` all OK.
