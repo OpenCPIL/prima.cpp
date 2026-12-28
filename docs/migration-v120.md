@@ -335,3 +335,63 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
    - observed: -ngl 4 limits the master to 4 GPU layers; -gm still does not move
      the split for this model (the LP keeps 0 GPU layers), and dropping a rank
      loses the LP table (speed fallback), which stage 6 is meant to fix.
+
+## 13. Stage 6 (F6): topology, weak-device removal, relay, liveness
+
+Status: done for F6 on the v1.2.0 ring. Commits `d9a56e9` (topology planner),
+`65f09d5` (compact compute ring, relay, EXIT), `9a33a4f` (ring heartbeat,
+idle timeout), plus the `-k` rule below.
+
+Design (differs from upstream master where noted):
+- the socket ring keeps the original ranks and ports. the compute side (windows,
+  cycles, stage walk, hello) uses the compact ranks. `llama_context_params` gets
+  `orig_rank` / `orig_world` (0 = the ring is the compute ring).
+- `plan_topology()` (`src/llama-dist-topo.h`, pure, unit test `test-dist-topo`)
+  turns the table into roles. a rank without layers is removed from the compute
+  ring. with two or more workers it is a FORWARDER: it relays the original ring
+  and loads no weights. master's rebuilt-socket topology is not used: a removed
+  rank stays on the path because the last worker sends to the next original rank
+  and the addresses are fixed per process. EXIT happens only when the master is
+  alone; then the master runs the whole model locally (no ring).
+- a zero window no longer triggers the speed fallback. the fallback is kept for
+  unsupported architectures and LP failures.
+- `llama_dist_relay()`: relays the data and signal rings verbatim (stop and
+  signal frames end it), no model, no context.
+- liveness (deviation from master, which has no heartbeat): the master sends a
+  ping around the original ring every second from its own thread; ranks and
+  relays forward it; the master consumes its own ping when it returns. a rank
+  that waits without any frame fails with exit 1 after `LLAMA_DIST_IDLE_TIMEOUT`
+  seconds (default 30), but only after the ring has been seen. before that the
+  startup timeout applies (`LLAMA_DIST_STARTUP_TIMEOUT`, default 600 s), because
+  ranks load their windows after the master has started the ring. the 30 s idle
+  limit is above the longest expected stall of the ring, and the ping keeps the
+  ring busy while the master is idle between prompts.
+- `-k` > 1 with the speed fallback is rejected with an explicit error (it only
+  produces a one-cycle table). the LP path supports `-k` as before.
+
+Tiers (all on the current HEAD):
+- `test-dist-topo` (roles: all workers, weak middle and tail, several weak in a
+  row, master alone, invalid master window, single rank): OK, also no-HiGHS build.
+- `v120-lp` (HiGHS): the worker is removed (EXIT), master runs alone, bit-exact.
+  The `cycles -k 2` case now also ends with the master alone (LP removed the
+  worker), so it no longer exercises the two-rank cycle; the output is bit-exact.
+  no-HiGHS: OK (proportional).
+- `v120-topo` (3 ranks, one host): the tail rank is removed and relays; the master
+  and rank 1 compute; bit-exact with world 1.
+- `v120-topo-cross` (3 ranks, master on host2, middle rank on srv1, rank 2 on
+  host2): srv1 is removed as the MIDDLE rank and relays; output matches.
+  This is the live check of the middle forwarder.
+- `v120-world2-cross-auto` (host2 master + srv1 worker): OK; srv1 exits, the
+  master runs alone (it used to take the speed fallback).
+- `v120-liveness`: `kill -9` of the master mid-generation; the worker exits 1
+  about 11 s later with "lost the ring" (idle timeout 10 s in the tier).
+- regressions on the current HEAD: `v120-world2-local`, `v120-cycles`,
+  `v120-prefetch`, `v120-server-local`, `v120-server-extra`, `v120-lp` (HiGHS and
+  no-HiGHS). `v120-lp-vk` (Vulkan master) was last run before the heartbeat.
+
+Open items carried into stage 7 and the acceptance:
+- Vulkan master under the 3-rank removal path is not run yet (the Vulkan tiers
+  ran before the heartbeat and the removal relay).
+- `cycles -k 2` on the two-rank LP path is covered only when the LP keeps both
+  ranks; the tier does not force that.
+- the speed fallback with `-k` > 1 is rejected in code; no live tier triggers it.

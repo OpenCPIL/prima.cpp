@@ -2369,6 +2369,13 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     // temporary full context and negotiate the layer table over the ring before the real
     // windowed context is created. the LP path above already filled the table (auto_done)
     if (!auto_done && cparams.n_world > 1 && params.n_layer_window[0] == 0) {
+        if (cparams.n_cycles > 1) {
+            // the speed negotiation only produces a one-cycle table; -k needs the LP table
+            COM_ERR("%s: -k %u needs the HiGHS table; the speed fallback runs one cycle, use -k 1 or -lw\n",
+                    __func__, (unsigned) cparams.n_cycles);
+            return;
+        }
+
         COM_INF("%s: auto-scheduling (world %d, rank %d): profiling this device ...\n",
                 __func__, cparams.n_world, cparams.rank);
 
