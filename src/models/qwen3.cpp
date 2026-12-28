@@ -77,10 +77,8 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
     ggml_tensor * inpL;
 
     // layer-window: build only layers [win_lo, win_hi); hi < 0 means n_layer
-    const int32_t win_lo = cparams.window_lo;
-    const int32_t win_hi = cparams.window_hi < 0 ? (int32_t) n_layer : cparams.window_hi;
-
-    GGML_ASSERT(win_lo >= 0 && win_lo < win_hi && win_hi <= (int32_t) n_layer);
+    int32_t win_lo, win_hi;
+    llama_dist_window_bounds(cparams, (int32_t) n_layer, win_lo, win_hi);
 
     inpL = build_inp_embd(model.tok_embd);
 

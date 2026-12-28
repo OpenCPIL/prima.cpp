@@ -71,10 +71,8 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
     inpL = build_inp_embd(model.tok_embd);
 
     // layer-window: build only layers [win_lo, win_hi); hi < 0 means n_layer
-    const int32_t win_lo = cparams.window_lo;
-    const int32_t win_hi = cparams.window_hi < 0 ? (int32_t) n_layer : cparams.window_hi;
-
-    GGML_ASSERT(win_lo >= 0 && win_lo < win_hi && win_hi <= (int32_t) n_layer);
+    int32_t win_lo, win_hi;
+    llama_dist_window_bounds(cparams, (int32_t) n_layer, win_lo, win_hi);
 
     // inp_pos - contains the positions
     ggml_tensor * inp_pos = build_inp_pos();

@@ -3,6 +3,7 @@
 #include "llama-model.h"
 #include "llama-graph.h"
 #include "llama-model-loader.h"
+#include "prima-dist.h"
 
 // note: almost all graphs require at least sqrtf, so include cmath globally
 #include <cmath>

@@ -2,6 +2,9 @@
 
 #include "llama.h"
 
+#include "ggml.h"
+#include "llama-cparams.h"
+
 #include <cstdint>
 #include <vector>
 
@@ -42,6 +45,15 @@ bool llama_dist_owned(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_
 // contexts keep the plain [window_lo, window_hi) range
 struct llama_cparams;
 bool llama_cparams_owns_layer(const llama_cparams & cparams, int32_t il, int32_t n_layer);
+
+// layer range [lo, hi) a graph builds for this context; window_hi < 0 means n_layer.
+// asserts the range is non-empty and inside the model
+static inline void llama_dist_window_bounds(const llama_cparams & cparams, int32_t n_layer, int32_t & lo, int32_t & hi) {
+    lo = cparams.window_lo;
+    hi = cparams.window_hi < 0 ? n_layer : cparams.window_hi;
+
+    GGML_ASSERT(lo >= 0 && lo < hi && hi <= n_layer);
+}
 
 // one wire message per ubatch (or a bare control message)
 struct llama_dist_msg {
