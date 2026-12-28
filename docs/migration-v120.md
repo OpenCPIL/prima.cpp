@@ -399,3 +399,36 @@ Open items carried into stage 7 and the acceptance:
 - `cycles -k 2` on the two-rank LP path is covered only when the LP keeps both
   ranks; the tier does not force that.
 - the speed fallback with `-k` > 1 is rejected in code; no live tier triggers it.
+
+### 13.1 Closing the stage-6 tail (fixes after F6)
+
+- ring start barrier (`src/llama-dist.cpp`, `dist_wait_ring`): the master
+  does not send its first decode until its own ping came back around the ring.
+  Reproduced with a Vulkan master, 16384 context, worker started 10 s later:
+  the first decode message was lost and both ranks waited forever (stack taken:
+  master in `llama_dist_recv`, worker in the serve loop). The old run with a
+  CPU master and the same timing never hung, so the bug only showed with the
+  Vulkan master. Fixed; 5 of 5 runs of `v120-ring-race` pass afterwards.
+- liveness tier: two cases, `kill -9` of the worker (master exits 1 after
+  about the idle timeout) and of the master (worker exits 1). both OK.
+- `-k > 1` refusals: on the speed fallback (`v120-fallback`, both ranks refuse
+  with exit 1) and without HiGHS (the proportional split has no cycle table; the
+  no-HiGHS tier expects the refusal). the HiGHS path is unchanged.
+- `cycles -k 2` case (`v120-lp`): `--master-priority 0.5` keeps both ranks in the
+  LP ring (windows 1 + 11, k = 2), and the tier checks L / (w0 + w1) = 2.
+- `-gm` (`v120-lp-vk`, Vulkan 1B, `-c 512`): default 16 GPU layers, `-gm 0`
+  gives 0, `-ngl 4` gives 4. `-gm 1` does not bind on this GPU (about 1.1 GiB
+  free; the LP keeps all 16 layers at 4096 context too), so the tier uses 0.
+  the 0.5b model keeps `ngl = 0` from the cost model, not from memory.
+- `v120-topo-vk` (Vulkan master, 3 ranks, `--master-priority 0.5`): rank 2 is
+  removed, relays, the expected text comes back. the middle-rank removal is
+  covered by `v120-topo-cross` (srv1 middle, live).
+
+Regression on HEAD (after the last code change, `build`, `build-vk`,
+`build-nohighs`, `build-srv1` rebuilt; srv1 md5 checked):
+`test-dist-topo` and `test-dist-sched` (both builds) OK; `v120-lp` (HiGHS and
+no-HiGHS) OK; `v120-lp-vk` OK; `v120-topo` OK; `v120-topo-vk` OK;
+`v120-topo-cross` OK; `v120-world2-cross-auto` OK; `v120-liveness` OK;
+`v120-fallback` OK; `v120-ring-race` OK; `v120-cycles`, `v120-prefetch`,
+`v120-window-archs`, `v120-world2-local`, `v120-world2-hetero`,
+`v120-server-local`, `v120-server-extra` OK.

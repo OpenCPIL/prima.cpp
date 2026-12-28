@@ -2868,6 +2868,11 @@ static bool common_dist_auto_schedule(common_params & params, struct llama_model
 
     COM_INF("%s: scheduler = %s\n", __func__, common_dist_scheduler_has_lp() ? "HiGHS LP" : "proportional");
 
+    if (!common_dist_scheduler_has_lp() && cparams.n_cycles > 1) {
+        // the proportional split has no cycle table; the caller refuses -k like the speed fallback
+        return false;
+    }
+
     device_info dev_info;
     dev_info.rank    = rank;
     dev_info.next_ip = params.next_node_ip.c_str();

@@ -50,6 +50,12 @@ check() { # name flags
     kill -KILL $worker 2>/dev/null
     wait $worker 2>/dev/null
 
+    if [ "$name" = "cycles -k 2" ] && grep -aq "scheduler = proportional" "/tmp/v120-lp-$TAG-$tag-r0.log" \
+        && grep -aq "needs the HiGHS table" "/tmp/v120-lp-$TAG-$tag-r0.log"; then
+        echo "  $name: refused without HiGHS (OK, the proportional split has no cycle table)"
+        return
+    fi
+
     timeout "$TIMEOUT" "$BIN/llama-completion" -m "$MODEL" -c 512 -b 16 -t 4 -n "$N" --temp 0 -no-cnv \
         -p "$PROMPT" >/tmp/v120-lp-$TAG-$tag-w1.out 2>/dev/null
     local r1=$?
