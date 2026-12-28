@@ -8,7 +8,7 @@ Uses only numpy + the repo's gguf-py (torch-free). Weights are small random
 values; tokenizer is a byte-level BPE (256 byte tokens, no merges) with the
 "qwen2" pre-tokenizer. Purpose: run the same GGUF on the fork and on a
 reference llama.cpp build (e.g. /usr/bin/llama-cli) and compare outputs at
-temp 0 — matching tokens mean the graph/loaders are correct.
+temp 0 - matching tokens mean the graph/loaders are correct.
 """
 import sys
 import types
