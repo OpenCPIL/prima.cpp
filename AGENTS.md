@@ -294,3 +294,27 @@ host. These rules bind every Act/Build session on prima.cpp branches
   launching heavy diagnostics.
 - Migration context: see `docs/migration-v120.md`; the old mechanism is
   frozen at tag `legacy-ac1bf78` and must not be rewritten, only ported.
+
+---
+
+## Code inspection tools (mandatory, inherited from the research branch, 2026-12-28)
+
+These rules bind every Build session on prima.cpp branches (including
+`research-v120`). They exist because `grep`/`read` return compact, exact output,
+while shell chains with `sed`/`cut` hide parts of lines and cost more tokens per
+result:
+
+- **Search code with the `grep` tool, not shell `grep`.** Use `limit` 20-40 for
+  broad searches. Shell `grep` is allowed only to filter build, test, git or
+  log output (`cmake --build ... | grep -E ...`, `| tail`).
+- **Read code with the `read` tool** (`offset`/`limit`, 40-80 lines per call),
+  not `sed -n`, `cat`, `head`, `tail` or `awk`. Change files with `edit`/
+  `write`, not `sed -i`.
+- **Batch several reads/searches in one turn:** parallel `read`/`grep` calls in
+  one assistant message, or one `execute` (Code Mode) call with
+  `Promise.all([tools.read(...), tools.grep(...)])`. Do not replace this with a
+  shell chain like `cd repo && sed -n ...; grep -n ...; echo ...`.
+- **Do not use `cut -c` on source code** - it hides parts of lines. `cut -c`
+  is allowed only on logs and command output.
+- Shell stays for build, tests, git, scripts and their output (the exceptions
+  in `tool-workflow.md` still apply).
