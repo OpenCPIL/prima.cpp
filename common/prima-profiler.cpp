@@ -1378,12 +1378,14 @@ float device_vulkan_flops(struct llama_model * model, enum ggml_type src0t, enum
     return device_flops(model, src0t, src1t, PROFILER_BACKEND_TYPE_VULKAN, 4);
 }
 
+// notes:   TODO: VRAM bandwidth on Vulkan is not measured (a second Vulkan backend corrupted the decode state); returns 0
 float device_vulkan_read_vram_bw() {
     // not measured: an extra Vulkan backend created here corrupted the device state of the
     // model that decodes afterwards. the scheduler does not use this number (see assign_layers)
     return 0.0f;
 }
 
+// notes:   TODO: the KV copy cost on Vulkan is treated as 0; measure it once a safe probe exists
 float device_vulkan_mem_copy(struct llama_model * model) {
     // not measured, see device_vulkan_read_vram_bw: the KV copy cost on Vulkan is treated as 0
     (void) model;

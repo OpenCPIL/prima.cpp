@@ -240,6 +240,7 @@ void llama_context::extract_stage_hidden(const llm_graph_result * res, int32_t l
 // used by: process_ubatch_cyclic, decode_dist (worker)
 // does:    posix_madvise(WILLNEED) on the tensors of the stage, optional touch with --force; no-op without mmap or outside a ring
 // returns: no value
+// notes:   FIXME: no-op on Windows (no POSIX madvise); the prefetch is not implemented there
 void llama_context::dist_prefetch_stage(int32_t cc) {
     if (!cparams.dist_prefetch || cparams.n_world <= 1) {
         return;
@@ -356,6 +357,7 @@ void llama_context::dist_prefetch_stage(int32_t cc) {
 // used by: decode (n_cycles > 1)
 // does:    walks the rank stage blocks, receives and sends the boundary hidden rows between the stages
 // returns: the last stage result (logits on the master), or nullptr with ret set
+// notes:   TODO: only single-sequence chunks are supported (n_cycles > 1 aborts on mixed seq_id); -np with cycles in the server is not implemented
 llm_graph_result * llama_context::process_ubatch_cyclic(
         const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
     const uint32_t rank     = cparams.rank;

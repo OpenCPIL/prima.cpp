@@ -567,6 +567,7 @@ bool prima_model_supports_auto_scheduler(const struct llama_model * model) {
 // used by: common_dist_auto_schedule
 // does:    walks the weight map without touching the data and fills the profiler structs
 // returns: false when the arch is not supported or the arguments are invalid
+// notes:   unsupported architectures return false; an unknown tensor sets ok = false, the caller must not trust the counters then
 bool prima_model_n_flops(
             struct llama_model * model,
      struct llama_model_loader * ml,

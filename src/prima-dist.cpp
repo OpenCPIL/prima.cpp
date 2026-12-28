@@ -677,6 +677,7 @@ bool prima_dist_relay(const llama_context_params * cparams) {
 // used by: common_init_from_params when no -lw is given and HiGHS is off
 // does:    exchanges the speeds over the ring, computes contiguous layer counts on the master with the shared-KV rule, fills cparams
 // returns: no value; cparams->n_layer_window is set on every rank
+// notes:   TODO: the proportional fallback builds no cycle table, so -k > 1 without HiGHS is refused
 void prima_dist_negotiate_windows(const llama_model * model, llama_context_params * cparams, double tps) {
     const uint32_t world = cparams->n_world;
     const uint32_t rank  = cparams->rank;

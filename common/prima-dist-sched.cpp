@@ -996,6 +996,7 @@ struct llama_model * common_model_load_metadata(const std::vector<std::string> &
 // used by: common_init_from_params when world > 1 and no -lw is given
 // does:    every rank profiles its device on the metadata model, the master gathers the profiles over the ring, solves the table, broadcasts it, and each rank fills cparams
 // returns: false when no table was produced; the caller then falls back to the proportional negotiation
+// notes:   TODO: without HiGHS the proportional fallback builds no cycle table; -k > 1 is refused
 bool common_dist_auto_schedule(common_params & params, struct llama_model * model,
                                       struct llama_model_loader * ml,
                                       struct llama_model_params & mparams, struct llama_context_params & cparams,
