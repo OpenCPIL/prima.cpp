@@ -2227,7 +2227,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             llama_model_free(model);
             if (role == dist_role::FORWARDER) {
                 COM_INF("%s: rank %d has no layers, serving as a ring relay\n", __func__, params.rank);
-                llama_dist_relay(&cparams);
+                exit(llama_dist_relay(&cparams) ? 0 : 1);
             } else {
                 COM_INF("%s: rank %d has no layers, exit\n", __func__, params.rank);
             }

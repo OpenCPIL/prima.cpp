@@ -12,6 +12,7 @@
 #include "llama-context.h"
 #include "llama-cparams.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <numeric>
 #include <algorithm>
@@ -132,6 +133,53 @@ static uint32_t map_rank_to_port(uint32_t rank, uint32_t base_port) {
     return base_port + rank;
 }
 
+// ring liveness (F6). the master sends a ping around the original ring every kDistPingMs; each rank
+// forwards it and the master consumes its own ping when it comes back, so a ping in the master's
+// queue proves that the whole ring is alive. a rank that waits without any frame fails after the
+// idle timeout, but only once the ring has been seen: before that the startup timeout applies,
+// because the ranks load their windows after the master has started the ring
+static const int kDistPingMs = 1000;
+
+static std::chrono::seconds dist_env_seconds(const char * name, int64_t def) {
+    const char * v = getenv(name);
+    return std::chrono::seconds(v && *v ? std::max<int64_t>(1, atoll(v)) : def);
+}
+
+static std::chrono::seconds dist_idle_timeout(bool ring_seen) {
+    static const std::chrono::seconds idle    = dist_env_seconds("LLAMA_DIST_IDLE_TIMEOUT", 30);
+    static const std::chrono::seconds startup = dist_env_seconds("LLAMA_DIST_STARTUP_TIMEOUT", 600);
+    return ring_seen ? idle : startup;
+}
+
+static bool dist_idle_expired(bool ring_seen, std::chrono::steady_clock::time_point last) {
+    return std::chrono::steady_clock::now() - last >= dist_idle_timeout(ring_seen);
+}
+
+static void dist_ping_loop(std::string endp, std::atomic<bool> * stop) {
+    zmq::context_t zctx(1);
+    zmq::socket_t  push(zctx, zmq::socket_type::push);
+    push.set(zmq::sockopt::linger, 0);
+    // a dead next rank must not block the join in llama_dist_free
+    push.set(zmq::sockopt::sndtimeo, 500);
+    push.connect(endp);
+
+    const uint32_t origin = 0;
+    while (!stop->load()) {
+        std::vector<zmq::message_t> msgs;
+        msgs.emplace_back("ping", strlen("ping"));
+        msgs.emplace_back(&origin, sizeof(origin));
+        try {
+            zmq::send_multipart(push, msgs);
+        } catch (const zmq::error_t &) {
+            ;
+        }
+
+        for (int waited = 0; waited < kDistPingMs && !stop->load(); waited += 50) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+}
+
 void llama_dist_init(llama_context * ctx) {
     const llama_cparams & cparams = ctx->get_cparams();
 
@@ -192,6 +240,10 @@ void llama_dist_init(llama_context * ctx) {
                 break;
             }
         }
+    }
+
+    if (rank == 0) {
+        ctx->dist_ping = std::thread(dist_ping_loop, send_endp, &ctx->dist_ping_stop);
     }
 
     LLAMA_LOG_INFO("%s: rank = %u, world = %u, window = [%d, %d), ring: %s -> %u, %u <- %s\n",
@@ -276,6 +328,10 @@ static void vec_from(std::vector<int32_t> & dst, const zmq::message_t & m) {
 }
 
 bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
+    const llama_cparams & cp = ctx->get_cparams();
+    const uint32_t own_rank = cp.orig_world ? cp.orig_rank : cp.rank;
+    auto t_last = std::chrono::steady_clock::now();
+
     while (true) {
         zmq::pollitem_t items[] = {
             { *ctx->dist_recv,     0, ZMQ_POLLIN, 0 },
@@ -299,12 +355,31 @@ bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
         }
 
         if (!(items[0].revents & ZMQ_POLLIN)) {
+            if (dist_idle_expired(ctx->dist_ring_seen, t_last)) {
+                LLAMA_LOG_ERROR("%s: rank %u lost the ring: no frame for %lld s\n", __func__, own_rank,
+                        (long long) dist_idle_timeout(ctx->dist_ring_seen).count());
+                std::exit(1);
+            }
             continue;
         }
 
         std::vector<zmq::message_t> msgs;
         if (!zmq::recv_multipart(*ctx->dist_recv, std::back_inserter(msgs)) || msgs.empty()) {
             return false;
+        }
+
+        t_last = std::chrono::steady_clock::now();
+        ctx->dist_ring_seen = true;
+
+        if (msgs[0].to_string() == "ping") {
+            uint32_t origin = 0;
+            if (msgs.size() >= 2 && msgs[1].size() == sizeof(origin)) {
+                std::memcpy(&origin, msgs[1].data(), sizeof(origin));
+            }
+            if (origin != own_rank) {
+                send_frames(*ctx->dist_send, msgs);
+            }
+            continue;
         }
 
         if (msgs[0].to_string() == "stop") {
@@ -364,6 +439,11 @@ bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
 void llama_dist_free(llama_context * ctx) {
     if (ctx->dist_zctx == nullptr) {
         return;
+    }
+
+    ctx->dist_ping_stop = true;
+    if (ctx->dist_ping.joinable()) {
+        ctx->dist_ping.join();
     }
 
     if (ctx->dist_sig_send != nullptr) {
@@ -428,6 +508,9 @@ bool llama_dist_relay(const llama_context_params * cparams) {
     LLAMA_LOG_INFO("%s: rank %u of %u has no layers, relaying the ring to %s:%u\n",
             __func__, rank, n_world, next_ip.c_str(), map_rank_to_port(next_rank, cparams->data_port));
 
+    bool ring_seen = false;
+    auto t_last = std::chrono::steady_clock::now();
+
     while (true) {
         zmq::pollitem_t items[] = {
             { data_in, 0, ZMQ_POLLIN, 0 },
@@ -454,11 +537,18 @@ bool llama_dist_relay(const llama_context_params * cparams) {
             if (!zmq::recv_multipart(data_in, std::back_inserter(msgs)) || msgs.empty()) {
                 return false;
             }
+            t_last   = std::chrono::steady_clock::now();
+            ring_seen = true;
+
             const bool stop = msgs[0].to_string() == "stop";
             send_frames(data_out, msgs);
             if (stop) {
                 return true;
             }
+        } else if (dist_idle_expired(ring_seen, t_last)) {
+            LLAMA_LOG_ERROR("%s: rank %u lost the ring: no frame for %lld s\n", __func__, rank,
+                    (long long) dist_idle_timeout(ring_seen).count());
+            return false;
         }
     }
 }

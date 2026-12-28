@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <map>
+#include <thread>
 #include <vector>
 
 struct llama_model;
@@ -193,6 +194,13 @@ struct llama_context {
     bool dist_local      = false; // internal decode, do not re-enter the dist path
     std::atomic<bool> dist_stop{ false }; // async stop request for the worker serve loop
     bool dist_hello_done = false;
+
+    // ring liveness (llama-dist.cpp): the master pings the ring, the ranks relay the pings and the
+    // master receives its own ping back. dist_ring_seen switches a rank from the startup timeout to
+    // the idle timeout
+    std::thread       dist_ping;
+    std::atomic<bool> dist_ping_stop{ false };
+    bool              dist_ring_seen = false;
 
     // cyclic piped-ring state, valid inside decode_dist while the chunk is being decoded
     const llama_dist_msg * dist_msg_cur = nullptr; // this chunk's meta message (re-sent per stage)
