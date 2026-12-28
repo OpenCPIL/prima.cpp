@@ -47,6 +47,8 @@ set(LLAMA_CORE_SOURCES
 
 add_library(llama
             ../include/llama.h
+            ../include/prima.h
+            ../include/prima-profiler.h
             ${LLAMA_CORE_SOURCES}
             unicode.h
             ${LLAMA_MODELS_SOURCES}
