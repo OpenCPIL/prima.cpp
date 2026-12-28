@@ -3205,6 +3205,14 @@ common_params common_base_params_to_speculative(const common_params & params) {
     result.embedding    = false;
     result.pooling_type = LLAMA_POOLING_TYPE_UNSPECIFIED;
 
+    // the draft model is never split: it lives on the master, whole, outside the ring
+    result.n_world       = 1;
+    result.rank          = 0;
+    result.n_layer_window.fill(0);
+    result.n_cycles      = 0;
+    result.dist_prefetch = false;
+    result.dist_force    = false;
+
     if (has_draft) {
         // default to global devices value
         if (!params_spec.devices.empty()) {

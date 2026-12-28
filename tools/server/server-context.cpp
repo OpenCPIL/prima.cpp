@@ -1252,8 +1252,14 @@ private:
         params_base.n_outputs_max = output_limits.total;
         params_base.n_outputs_max_per_seq = output_limits.per_seq;
 
+        // a worker rank only serves its layers: the draft model and speculative state belong to the master
+        const bool dist_worker = params_base.n_world > 1 && params_base.rank != 0;
+        if (dist_worker) {
+            params_base.speculative = common_params_speculative{};
+        }
+
         const bool has_mmproj = !params.mmproj.path.empty();
-        const bool has_draft = params.speculative.has_dft();
+        const bool has_draft = params_base.speculative.has_dft();
         const bool spec_mtp = std::find(params_base.speculative.types.begin(),
                                         params_base.speculative.types.end(),
                                         COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end();
