@@ -4,7 +4,10 @@
 !pre-tokenizer/
 !fusion/
 !llama-context/
+!smoke/
+smoke/fixtures/
 *.o
+*.d
 ggml-common.h
 **/*.swp
 !peg-parser

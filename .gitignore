@@ -54,6 +54,10 @@
 /tmp/
 /autogen-*.md
 /common/build-info.cpp
+/fio_test_*
+/config_*.fio
+/profile-tool
+/examples/server/
 
 # Deprecated
 
