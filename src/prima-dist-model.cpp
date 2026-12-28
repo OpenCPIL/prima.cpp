@@ -104,10 +104,6 @@ bool llama_model_base::dist_tensor_owned(const LLM_TN_IMPL & tn, int flags) cons
             }
     }
 
-    if (!owned && getenv("LLAMA_DIST_SKIP_LOG") != nullptr) {
-        LLAMA_LOG_WARN("%s: skip tensor '%s' on rank %u\n", __func__, tn.str().c_str(), dist_rank);
-    }
-
     return owned;
 }
 

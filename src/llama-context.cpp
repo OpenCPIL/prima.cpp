@@ -8,9 +8,6 @@
 #include "llama-io.h"
 #include "llama-memory.h"
 #include "llama-mmap.h"
-
-#include <sys/mman.h> // posix_madvise for the ring prefetch
-#include <unistd.h>
 #include "llama-model.h"
 #include "llama-moe-cache.h"
 #include "llama-ext.h"
@@ -2809,15 +2806,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         //if (n_past%100 == 0) {
         //    ggml_graph_dump_dot(gf, NULL, "llama.dot");
         //}
-        if ((cparams.n_world > 1 || getenv("V120_DOTDUMP_FORCE")) && getenv("V120_DOTDUMP")) {
-            char path[512];
-            snprintf(path, sizeof(path), "%s-r%u-w%d-%d.dot", getenv("V120_DOTDUMP"), cparams.rank, cparams.window_lo, cparams.window_hi);
-            FILE * df = fopen(path, "w");
-            if (df) {
-                ggml_graph_dump_dot(res->get_gf(), nullptr, path);
-                fclose(df);
-            }
-        }
 
         auto * t_logits  = res->get_logits();
         auto * t_embd    = cparams.embeddings       ? res->get_embd()     : nullptr;

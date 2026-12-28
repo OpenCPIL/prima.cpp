@@ -1839,6 +1839,8 @@ extern "C" {
 }
 #endif
 
-#include "prima.h"
+#ifdef __cplusplus
+#include "prima.h" // fork API (C++ only: prima-profiler.h uses constructors)
+#endif
 
 #endif // LLAMA_H

@@ -16,17 +16,11 @@
 #include "speculative.h"
 #include "unicode.h"
 
-#if defined(USE_HIGHS)
-#include "Highs.h"
-#endif
-
 #include <algorithm>
 #include <cinttypes>
 #include <climits>
 #include <cmath>
-#include <atomic>
 #include <chrono>
-#include <csignal>
 #include <thread>
 #include <cstdarg>
 #include <cstring>

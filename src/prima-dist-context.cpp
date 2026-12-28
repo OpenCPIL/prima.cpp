@@ -9,8 +9,10 @@
 
 #include "llama.h"
 
-#include <sys/mman.h> // posix_madvise for the ring prefetch
+#if !defined(_WIN32)
+#include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -201,18 +203,6 @@ void llama_context::extract_stage_hidden(const llm_graph_result * res, int32_t l
 
     dst.resize((size_t) (n_tokens*n_embd));
     ggml_backend_tensor_get(t, dst.data(), 0, dst.size()*sizeof(float));
-
-    // stage-boundary trace for cyclic ring debugging (V120_CYCDUMP=/prefix)
-    const char * dbg = getenv("V120_CYCDUMP");
-    if (dbg) {
-        char path[512];
-        snprintf(path, sizeof(path), "%s-r%u-l%d.bin", dbg, cparams.rank, lid);
-        FILE * f = fopen(path, "ab");
-        if (f) {
-            fwrite(dst.data(), sizeof(float), dst.size(), f);
-            fclose(f);
-        }
-    }
 }
 
 // pipelined ring prefetch (upstream prima.cpp --prefetch/--force): while a rank waits for the next
