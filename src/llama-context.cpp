@@ -278,6 +278,8 @@ llama_context::llama_context(
     }
     cparams.data_port   = params.data_port   != 0 ? params.data_port   : 5555;
     cparams.signal_port = params.signal_port != 0 ? params.signal_port : 6666;
+    cparams.orig_rank   = params.orig_rank;
+    cparams.orig_world  = params.orig_world;
     cparams.dist_prefetch = params.dist_prefetch;
     cparams.dist_force    = params.dist_force;
 
@@ -4986,6 +4988,8 @@ llama_context_params llama_context_default_params() {
         /*.next_node_ip                =*/ nullptr,
         /*.data_port                   =*/ 9000,
         /*.signal_port                 =*/ 10000,
+        /*.orig_rank                   =*/ 0,
+        /*.orig_world                  =*/ 0,
         /*.dist_prefetch               =*/ false,
         /*.dist_force                  =*/ false,
         /*.n_gpu_layers                =*/ 0,

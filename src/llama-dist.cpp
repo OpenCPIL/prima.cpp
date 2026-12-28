@@ -148,8 +148,9 @@ void llama_dist_init(llama_context * ctx) {
         s->set(zmq::sockopt::linger, 0);
     }
 
-    const uint32_t rank      = cparams.rank;
-    const uint32_t n_world   = cparams.n_world;
+    // the sockets run on the original ring: weak ranks removed by the scheduler still relay (F6)
+    const uint32_t rank      = cparams.orig_world ? cparams.orig_rank  : cparams.rank;
+    const uint32_t n_world   = cparams.orig_world ? cparams.orig_world : cparams.n_world;
     const uint32_t next_rank = (rank + 1) % n_world;
 
     const std::string recv_endp   = "tcp://*:"                          + std::to_string(map_rank_to_port(rank,       cparams.data_port));
@@ -394,6 +395,74 @@ void llama_dist_free(llama_context * ctx) {
 // ports: reports flow downstream->upstream on data_port+64+r, assignments flow
 // master->workers on data_port+128+r. one-shot sockets, linger 0, closed at exit
 //
+bool llama_dist_relay(const llama_context_params * cparams) {
+    const uint32_t rank      = cparams->orig_world ? cparams->orig_rank  : cparams->rank;
+    const uint32_t n_world   = cparams->orig_world ? cparams->orig_world : cparams->n_world;
+    const uint32_t next_rank = (rank + 1) % n_world;
+
+    const std::string next_ip = cparams->next_node_ip ? cparams->next_node_ip : "127.0.0.1";
+
+    zmq::context_t zctx(1);
+
+    zmq::socket_t data_in (zctx, zmq::socket_type::pull);
+    zmq::socket_t sig_in  (zctx, zmq::socket_type::pull);
+    zmq::socket_t data_out(zctx, zmq::socket_type::push);
+    zmq::socket_t sig_out (zctx, zmq::socket_type::push);
+
+    data_in.set(zmq::sockopt::linger, 0);
+    sig_in.set(zmq::sockopt::linger, 0);
+    // a forwarded stop must reach the next rank even if this process exits right after it
+    data_out.set(zmq::sockopt::linger, 5000);
+    sig_out.set(zmq::sockopt::linger, 5000);
+
+    try {
+        data_in.bind("tcp://*:" + std::to_string(map_rank_to_port(rank, cparams->data_port)));
+        sig_in.bind("tcp://*:" + std::to_string(map_rank_to_port(rank, cparams->signal_port)));
+        data_out.connect("tcp://" + next_ip + ":" + std::to_string(map_rank_to_port(next_rank, cparams->data_port)));
+        sig_out.connect("tcp://" + next_ip + ":" + std::to_string(map_rank_to_port(next_rank, cparams->signal_port)));
+    } catch (const zmq::error_t & e) {
+        LLAMA_LOG_ERROR("%s: forwarder socket setup failed: %s\n", __func__, e.what());
+        return false;
+    }
+
+    LLAMA_LOG_INFO("%s: rank %u of %u has no layers, relaying the ring to %s:%u\n",
+            __func__, rank, n_world, next_ip.c_str(), map_rank_to_port(next_rank, cparams->data_port));
+
+    while (true) {
+        zmq::pollitem_t items[] = {
+            { data_in, 0, ZMQ_POLLIN, 0 },
+            { sig_in,  0, ZMQ_POLLIN, 0 },
+        };
+
+        try {
+            zmq::poll(items, 2, std::chrono::milliseconds(500));
+        } catch (const zmq::error_t &) {
+            return false;
+        }
+
+        if (items[1].revents & ZMQ_POLLIN) {
+            std::vector<zmq::message_t> msgs;
+            if (!zmq::recv_multipart(sig_in, std::back_inserter(msgs)) || msgs.empty()) {
+                return false;
+            }
+            send_frames(sig_out, msgs);
+            return true; // the master signalled stop
+        }
+
+        if (items[0].revents & ZMQ_POLLIN) {
+            std::vector<zmq::message_t> msgs;
+            if (!zmq::recv_multipart(data_in, std::back_inserter(msgs)) || msgs.empty()) {
+                return false;
+            }
+            const bool stop = msgs[0].to_string() == "stop";
+            send_frames(data_out, msgs);
+            if (stop) {
+                return true;
+            }
+        }
+    }
+}
+
 void llama_dist_negotiate_windows(const llama_model * model, llama_context_params * cparams, double tps) {
     const uint32_t world = cparams->n_world;
     const uint32_t rank  = cparams->rank;
@@ -691,6 +760,7 @@ void llama_dist_init(llama_context * ctx) { llama_dist_no_zmq(__func__); }
 void llama_dist_negotiate_windows(const llama_model *, llama_context_params *, double) { llama_dist_no_zmq(__func__); }
 int llama_dist_gather_device_info(const llama_context_params *, const uint8_t *, size_t, uint8_t * [LLAMA_MAX_WORLD], size_t [LLAMA_MAX_WORLD]) { llama_dist_no_zmq(__func__); return 0; }
 int llama_dist_bcast_layer_setup(llama_context_params *, const uint32_t [LLAMA_MAX_WORLD], const uint32_t [LLAMA_MAX_WORLD]) { llama_dist_no_zmq(__func__); return -1; }
+bool llama_dist_relay(const llama_context_params *) { llama_dist_no_zmq(__func__); return false; }
 void llama_dist_free(llama_context * ctx) { if (ctx->get_cparams().n_world > 1) llama_dist_no_zmq(__func__); }
 void llama_dist_send(llama_context * ctx, const llama_dist_msg &) { llama_dist_no_zmq(__func__); }
 bool llama_dist_recv(llama_context * ctx, llama_dist_msg &) { llama_dist_no_zmq(__func__); return false; }

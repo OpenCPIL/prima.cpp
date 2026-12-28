@@ -494,6 +494,12 @@ extern "C" {
         uint32_t data_port;         // rank r binds data_port + r      (default 5555)
         uint32_t signal_port;       // rank r binds signal_port + r    (default 6666)
 
+        // weak ranks removed by the auto-scheduler stay on the socket ring as relays (F6). the
+        // sockets then use the original rank and world, while n_world / rank / n_layer_window
+        // describe the compact compute ring. orig_world = 0: the ring is the compute ring
+        uint32_t orig_rank;
+        uint32_t orig_world;
+
         // pipelined ring prefetch (upstream prima.cpp --prefetch/--force): while a rank waits for
         // the next ring message, hint (madvise WILLNEED) the mmap pages of its next stage block,
         // and optionally touch them (force) to defeat lazy readahead heuristics. requires mmap
@@ -710,6 +716,11 @@ extern "C" {
     LLAMA_API int llama_dist_bcast_layer_setup(struct llama_context_params * cparams,
                                                const uint32_t n_layer_window[LLAMA_MAX_WORLD],
                                                const uint32_t n_gpu_layers[LLAMA_MAX_WORLD]);
+
+    // a rank the scheduler removed from the compute ring (no layers): loads nothing and relays the
+    // ring frames of its original rank (data and signal) until a stop frame passes through or the
+    // previous rank goes away. returns false on a socket error. requires libzmq
+    LLAMA_API bool llama_dist_relay(const struct llama_context_params * cparams);
 
     LLAMA_API int32_t llama_model_n_head       (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head_kv    (const struct llama_model * model);

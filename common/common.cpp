@@ -5,6 +5,7 @@
 #include "build-info.h"
 #include "common.h"
 
+#include "../src/llama-dist-topo.h"
 #include "../src/llama-ext.h"
 
 #include "fit.h"
@@ -1903,7 +1904,8 @@ static bool assign_layers_and_select_devices(
 // produced, in which case every rank falls back to the proportional speed negotiation
 static bool common_dist_auto_schedule(common_params & params, struct llama_model * model,
                                       struct llama_model_loader * ml,
-                                      struct llama_model_params & mparams, struct llama_context_params & cparams);
+                                      struct llama_model_params & mparams, struct llama_context_params & cparams,
+                                      dist_role & role_out);
 
 bool common_dist_schedule_tables(uint32_t n_world, const std::vector<device_info> & dev_infos,
                                  uint32_t * n_layer_window, uint32_t * n_gpu_layers,
@@ -2208,13 +2210,28 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         COM_INF("%s: model metadata loaded in %d ms\n", __func__, (int) (ggml_time_ms() - t_meta0));
 
         const int64_t t_sched0 = ggml_time_ms();
+        dist_role role = dist_role::WORKER;
         if (llama_model_supports_auto_scheduler(model)) {
-            auto_done = common_dist_auto_schedule(params, model, ml, mparams, cparams);
+            auto_done = common_dist_auto_schedule(params, model, ml, mparams, cparams, role);
         } else {
             COM_WRN("%s: the auto-scheduler does not model this architecture, falling back to the proportional split\n", __func__);
         }
         if (auto_done) {
             COM_INF("%s: device profiling and the LP table took %d ms\n", __func__, (int) (ggml_time_ms() - t_sched0));
+        }
+
+        if (auto_done && role != dist_role::WORKER) {
+            // no layers here: the weights are never loaded. a forwarder keeps the ring alive,
+            // an exit leaves right away
+            llama_model_loader_free(ml);
+            llama_model_free(model);
+            if (role == dist_role::FORWARDER) {
+                COM_INF("%s: rank %d has no layers, serving as a ring relay\n", __func__, params.rank);
+                llama_dist_relay(&cparams);
+            } else {
+                COM_INF("%s: rank %d has no layers, exit\n", __func__, params.rank);
+            }
+            exit(0);
         }
 
         if (!auto_done) {
@@ -2826,9 +2843,12 @@ struct llama_model * common_model_load_metadata(const std::vector<std::string> &
 // produced, in which case every rank falls back to the proportional speed negotiation
 static bool common_dist_auto_schedule(common_params & params, struct llama_model * model,
                                       struct llama_model_loader * ml,
-                                      struct llama_model_params & mparams, struct llama_context_params & cparams) {
+                                      struct llama_model_params & mparams, struct llama_context_params & cparams,
+                                      dist_role & role_out) {
     const uint32_t n_world = cparams.n_world;
     const uint32_t rank    = cparams.rank;
+
+    role_out = dist_role::WORKER;
 
     struct llama_context_params sched = cparams;
     if (sched.n_ctx == 0) {
@@ -2902,13 +2922,24 @@ static bool common_dist_auto_schedule(common_params & params, struct llama_model
         return false;
     }
 
-    // the scheduler may leave a rank without layers; that is the device-removal path of the
-    // topology stage, here every rank must stay in the ring
+    // weak ranks leave the compute ring (F6): they relay the frames of the original ring, the rest
+    // compute over a compact ring. the table is the same on every rank, so the roles agree
+    const dist_topo topo = plan_topology(n_world, sched.n_layer_window, nullptr);
+    if (!topo.ok) {
+        COM_WRN("%s: the LP table has no master window, falling back to the proportional split\n", __func__);
+        return false;
+    }
+
     for (uint32_t r = 0; r < n_world; ++r) {
-        if (sched.n_layer_window[r] == 0) {
-            COM_WRN("%s: the LP left rank %u without layers, falling back to the proportional split\n", __func__, r);
-            return false;
+        if (topo.role[r] != dist_role::WORKER) {
+            COM_INF("%s: rank %u is removed from the compute ring (%s)\n", __func__, r,
+                    topo.role[r] == dist_role::FORWARDER ? "forwarder" : "exit");
         }
+    }
+
+    role_out = topo.role[rank];
+    if (role_out != dist_role::WORKER) {
+        return true;
     }
 
     // -ngl set by the user caps the LP result, 'all' keeps the whole window on the GPU
@@ -2919,18 +2950,41 @@ static bool common_dist_auto_schedule(common_params & params, struct llama_model
     }
     sched.n_gpu_layers = std::min(sched.n_gpu_layers, sched.n_layer_window[rank]);
 
-    std::copy(std::begin(sched.n_layer_window), std::end(sched.n_layer_window), std::begin(cparams.n_layer_window));
-    std::copy(std::begin(sched.n_layer_window), std::end(sched.n_layer_window), params.n_layer_window.begin());
+    // compact compute ring: a lone master (every other rank removed) runs the whole model locally
+    // and needs no ring; otherwise the socket ring keeps the original ranks through orig_*
+    uint32_t compact_window[LLAMA_MAX_WORLD] = {};
+    uint32_t compact_rank  = 0;
+    uint32_t compact_world = topo.n_world;
+
+    if (topo.n_world > 1) {
+        for (uint32_t c = 0; c < topo.n_world; ++c) {
+            compact_window[c] = topo.n_layer_window[c];
+        }
+        compact_rank = topo.active_of[rank];
+        cparams.orig_rank  = rank;
+        cparams.orig_world = n_world;
+    } else {
+        cparams.orig_rank  = 0;
+        cparams.orig_world = 0;
+    }
+
+    std::copy(std::begin(compact_window), std::end(compact_window), std::begin(cparams.n_layer_window));
+    std::copy(std::begin(compact_window), std::end(compact_window), params.n_layer_window.begin());
+    cparams.n_world      = compact_world;
+    cparams.rank         = compact_rank;
     cparams.n_gpu_layers = sched.n_gpu_layers;
     params.n_gpu_layers  = (int32_t) sched.n_gpu_layers;
+    params.n_world       = (int32_t) compact_world;
+    params.rank          = (int32_t) compact_rank;
 
-    mparams.n_world = n_world;
-    mparams.rank    = rank;
-    std::copy(std::begin(cparams.n_layer_window), std::end(cparams.n_layer_window), mparams.n_layer_window);
+    mparams.n_world = compact_world;
+    mparams.rank    = compact_rank;
+    std::copy(std::begin(compact_window), std::end(compact_window), mparams.n_layer_window);
     mparams.n_gpu_layers = (int32_t) cparams.n_gpu_layers;
 
     COM_INF("%s: rank %d of %d -> window %u layers, %u on GPU\n",
-            __func__, rank, n_world, cparams.n_layer_window[rank], cparams.n_gpu_layers);
+            __func__, compact_rank, compact_world, compact_world > 1 ? compact_window[compact_rank] : n_layer,
+            cparams.n_gpu_layers);
 
     return true;
 }
