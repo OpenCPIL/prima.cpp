@@ -511,7 +511,7 @@ void llama_dist_free(llama_context * ctx) {
 // ports: reports flow downstream->upstream on data_port+64+r, assignments flow
 // master->workers on data_port+128+r. one-shot sockets, linger 0, closed at exit
 //
-bool llama_dist_relay(const llama_context_params * cparams) {
+bool prima_dist_relay(const llama_context_params * cparams) {
     const uint32_t rank      = cparams->orig_world ? cparams->orig_rank  : cparams->rank;
     const uint32_t n_world   = cparams->orig_world ? cparams->orig_world : cparams->n_world;
     const uint32_t next_rank = (rank + 1) % n_world;
@@ -589,7 +589,7 @@ bool llama_dist_relay(const llama_context_params * cparams) {
     }
 }
 
-void llama_dist_negotiate_windows(const llama_model * model, llama_context_params * cparams, double tps) {
+void prima_dist_negotiate_windows(const llama_model * model, llama_context_params * cparams, double tps) {
     const uint32_t world = cparams->n_world;
     const uint32_t rank  = cparams->rank;
 
@@ -598,7 +598,7 @@ void llama_dist_negotiate_windows(const llama_model * model, llama_context_param
     }
 
     const int32_t n_layer   = llama_model_n_layer(model);
-    const int32_t from_start = llama_model_n_layer_kv_from_start(model);
+    const int32_t from_start = prima_model_n_layer_kv_from_start(model);
 
     GGML_ASSERT(world <= LLAMA_MAX_WORLD);
     GGML_ASSERT((uint32_t) n_layer >= world && "auto-schedule: more ranks than layers");
@@ -735,11 +735,11 @@ void llama_dist_negotiate_windows(const llama_model * model, llama_context_param
 //
 // device-profile transport for the LP auto-scheduler (see llama.h)
 //
-// the same one-shot socket pattern as llama_dist_negotiate_windows: reports flow worker -> master
+// the same one-shot socket pattern as prima_dist_negotiate_windows: reports flow worker -> master
 // on data_port+64, the layer table flows master -> worker along the ring on data_port+128+r.
 // libllama never looks inside the profile blob, it only moves bytes
 //
-int llama_dist_gather_device_info(const llama_context_params * cparams,
+int prima_dist_gather_device_info(const llama_context_params * cparams,
                                   const uint8_t * blob, size_t blob_size,
                                   uint8_t * out[LLAMA_MAX_WORLD], size_t sizes[LLAMA_MAX_WORLD]) {
     const uint32_t world = cparams->n_world;
@@ -813,7 +813,7 @@ int llama_dist_gather_device_info(const llama_context_params * cparams,
 }
 
 // wire format of the table message: world * uint32 windows, world * uint32 gpu layers
-int llama_dist_bcast_layer_setup(llama_context_params * cparams,
+int prima_dist_bcast_layer_setup(llama_context_params * cparams,
                                 const uint32_t n_layer_window[LLAMA_MAX_WORLD],
                                 const uint32_t n_gpu_layers[LLAMA_MAX_WORLD]) {
     const uint32_t world = cparams->n_world;
@@ -883,10 +883,10 @@ static void llama_dist_no_zmq(const char * func) {
 }
 
 void llama_dist_init(llama_context * ctx) { llama_dist_no_zmq(__func__); }
-void llama_dist_negotiate_windows(const llama_model *, llama_context_params *, double) { llama_dist_no_zmq(__func__); }
-int llama_dist_gather_device_info(const llama_context_params *, const uint8_t *, size_t, uint8_t * [LLAMA_MAX_WORLD], size_t [LLAMA_MAX_WORLD]) { llama_dist_no_zmq(__func__); return 0; }
-int llama_dist_bcast_layer_setup(llama_context_params *, const uint32_t [LLAMA_MAX_WORLD], const uint32_t [LLAMA_MAX_WORLD]) { llama_dist_no_zmq(__func__); return -1; }
-bool llama_dist_relay(const llama_context_params *) { llama_dist_no_zmq(__func__); return false; }
+void prima_dist_negotiate_windows(const llama_model *, llama_context_params *, double) { llama_dist_no_zmq(__func__); }
+int prima_dist_gather_device_info(const llama_context_params *, const uint8_t *, size_t, uint8_t * [LLAMA_MAX_WORLD], size_t [LLAMA_MAX_WORLD]) { llama_dist_no_zmq(__func__); return 0; }
+int prima_dist_bcast_layer_setup(llama_context_params *, const uint32_t [LLAMA_MAX_WORLD], const uint32_t [LLAMA_MAX_WORLD]) { llama_dist_no_zmq(__func__); return -1; }
+bool prima_dist_relay(const llama_context_params *) { llama_dist_no_zmq(__func__); return false; }
 void llama_dist_free(llama_context * ctx) { if (ctx->get_cparams().n_world > 1) llama_dist_no_zmq(__func__); }
 void llama_dist_send(llama_context * ctx, const llama_dist_msg &) { llama_dist_no_zmq(__func__); }
 bool llama_dist_recv(llama_context * ctx, llama_dist_msg &) { llama_dist_no_zmq(__func__); return false; }

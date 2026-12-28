@@ -121,8 +121,8 @@ static void measured_model(struct llama_model * model, struct llama_model_loader
                            model_flops & mf, model_params & mp, model_bytes & mb) {
     enum ggml_type inp_embd_dtype = GGML_TYPE_F32;
 
-    const bool ok = llama_model_n_flops(model, ml, &mf, &mp, &mb, 4096, 4096, &inp_embd_dtype, false);
-    CHECK(ok, "llama_model_n_flops rejected the fixture");
+    const bool ok = prima_model_n_flops(model, ml, &mf, &mp, &mb, 4096, 4096, &inp_embd_dtype, false);
+    CHECK(ok, "prima_model_n_flops rejected the fixture");
     CHECK(mb.nb_layer > 0, "the metadata loader must report the per-layer weight size");
 
     if (mf.layer_f16_f32 == 0 && mf.layer_q4k_f32 == 0) {
@@ -154,17 +154,17 @@ int main(int argc, char ** argv) {
 
     auto mparams = llama_model_default_params();
     llama_model_loader * ml = nullptr;
-    llama_model * model = llama_model_load_metadata(path.c_str(), mparams, &ml);
+    llama_model * model = prima_model_load_metadata(path.c_str(), mparams, &ml);
     if (model == nullptr || ml == nullptr) {
         std::printf("test-prima-dist-sched: SKIP (cannot load metadata of '%s')\n", path.c_str());
         llama_backend_free();
         return 0;
     }
 
-    const uint32_t n_layer = llama_model_n_layers(model);
+    const uint32_t n_layer = prima_model_n_layers(model);
     std::printf("test-prima-dist-sched: %s, %u layers\n", path.c_str(), n_layer);
 
-    CHECK(llama_model_supports_auto_scheduler(model), "the fixture arch must be LP-supported");
+    CHECK(prima_model_supports_auto_scheduler(model), "the fixture arch must be LP-supported");
 
     model_flops  mf;
     model_params mp;
@@ -303,9 +303,9 @@ int main(int argc, char ** argv) {
     // the staged loader must be able to materialise the model after the table is known
     mparams.n_world = 1;
     mparams.rank    = 0;
-    CHECK(llama_model_load_tensors_staged(model, ml, mparams) == 0, "staged tensor load failed");
+    CHECK(prima_model_load_tensors_staged(model, ml, mparams) == 0, "staged tensor load failed");
 
-    llama_model_loader_free(ml);
+    prima_model_loader_free(ml);
     llama_model_free(model);
     llama_backend_free();
 

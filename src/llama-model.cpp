@@ -3955,7 +3955,7 @@ int32_t llama_model_n_layer_swa(const llama_model * model) {
     return n_layer_swa;
 }
 
-int32_t llama_model_n_layer_kv_from_start(const llama_model * model) {
+int32_t prima_model_n_layer_kv_from_start(const llama_model * model) {
     return model->hparams.n_layer_kv_from_start;
 }
 
@@ -4599,27 +4599,27 @@ uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const l
 // distributed auto-scheduler support (upstream prima.cpp profiler / LP)
 //
 
-uint32_t llama_model_n_layers(const struct llama_model * model) {
+uint32_t prima_model_n_layers(const struct llama_model * model) {
     return model->hparams.n_layer();
 }
 
-int32_t llama_model_n_embd_k_gqa(const struct llama_model * model) {
+int32_t prima_model_n_embd_k_gqa(const struct llama_model * model) {
     return (int32_t) model->hparams.n_embd_k_gqa();
 }
 
-int32_t llama_model_n_embd_v_gqa(const struct llama_model * model) {
+int32_t prima_model_n_embd_v_gqa(const struct llama_model * model) {
     return (int32_t) model->hparams.n_embd_v_gqa();
 }
 
-uint32_t llama_model_n_gpu_layers(const struct llama_model * model) {
+uint32_t prima_model_n_gpu_layers(const struct llama_model * model) {
     return model->n_gpu_layers();
 }
 
-void llama_model_set_n_gpu_layers(struct llama_model * model, uint32_t value) {
+void prima_model_set_n_gpu_layers(struct llama_model * model, uint32_t value) {
     model->set_n_gpu_layers(value);
 }
 
-ggml_backend_buffer_type_t llama_dev_buffer_type(struct llama_model * model, int device) {
+ggml_backend_buffer_type_t prima_dev_buffer_type(struct llama_model * model, int device) {
     if (device >= 0 && device < (int) model->devices.size()) {
         return ggml_backend_dev_buffer_type(model->devices[device].dev);
     }
@@ -4754,7 +4754,7 @@ static void count_n_bytes(struct model_bytes * n_bytes, enum profiler_layer_type
     }
 }
 
-void llama_model_compute_buf_size(
+void prima_model_compute_buf_size(
                              int64_t * cpu_buf,
                              int64_t * gpu_buf,
             const struct llama_model * model,
@@ -4914,7 +4914,7 @@ void llama_model_compute_buf_size(
     }
 }
 
-void llama_total_kv_size(
+void prima_total_kv_size(
                             uint64_t * cpu_cache,
                             uint64_t * gpu_cache,
             const struct llama_model * model,
@@ -4926,21 +4926,21 @@ void llama_total_kv_size(
     if (use_gpu) {
         int n_gpu_layers = std::min((int) cparams.n_gpu_layers, (int) hparams.n_layer());
         *gpu_cache = (nb_k + nb_v) * n_gpu_layers;
-        *cpu_cache = (nb_k + nb_v) * (llama_model_n_layers(model) - n_gpu_layers);
+        *cpu_cache = (nb_k + nb_v) * (prima_model_n_layers(model) - n_gpu_layers);
     } else {
         *gpu_cache = 0;
-        *cpu_cache = (nb_k + nb_v) * llama_model_n_layers(model);
+        *cpu_cache = (nb_k + nb_v) * prima_model_n_layers(model);
     }
 }
 
-void llama_kv_size(
+void prima_kv_size(
                              int64_t * cpu_cache,
                              int64_t * gpu_cache,
             const struct llama_model * model,
    const struct llama_context_params   cparams,
                                 bool   use_gpu) {
     const llama_hparams & hparams = model->hparams;
-    const int64_t n_layer      = llama_model_n_layers(model);
+    const int64_t n_layer      = prima_model_n_layers(model);
     const int64_t n_ctx        = cparams.n_ctx;
     const int64_t n_history    = cparams.n_predict;
     const bool    flash_attn   = cparams.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
@@ -4961,7 +4961,7 @@ void llama_kv_size(
     }
 }
 
-bool llama_model_supports_auto_scheduler(const struct llama_model * model) {
+bool prima_model_supports_auto_scheduler(const struct llama_model * model) {
     switch (model->arch) {
         case LLM_ARCH_LLAMA:
         case LLM_ARCH_REFACT:
@@ -4975,7 +4975,7 @@ bool llama_model_supports_auto_scheduler(const struct llama_model * model) {
     }
 }
 
-bool llama_model_n_flops(
+bool prima_model_n_flops(
             struct llama_model * model,
      struct llama_model_loader * ml,
             struct model_flops * n_flops,
@@ -4989,7 +4989,7 @@ bool llama_model_n_flops(
         return false;
     }
 
-    if (!llama_model_supports_auto_scheduler(model)) {
+    if (!prima_model_supports_auto_scheduler(model)) {
         LLAMA_LOG_WARN("%s: architecture '%s' is not supported by the auto-scheduler\n", __func__, model->arch_name().c_str());
         return false;
     }

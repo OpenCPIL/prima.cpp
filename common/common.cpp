@@ -1093,14 +1093,14 @@ static bool assign_layers_to_device(
     GGML_ASSERT(dev_info_set != nullptr);
     GGML_ASSERT(n_layer_window != nullptr);
 
-    const uint32_t n_layer = llama_model_n_layers(model);
+    const uint32_t n_layer = prima_model_n_layers(model);
     std::vector<int>   w(n_world, 0);
     std::vector<int>   n(n_world, 0);
     std::vector<float> mem_budget(n_world, 0.0f);
 
     // model-specific constants
-    const int n_embd_k_gqa = llama_model_n_embd_k_gqa(model);
-    const int n_embd_v_gqa = llama_model_n_embd_v_gqa(model);
+    const int n_embd_k_gqa = prima_model_n_embd_k_gqa(model);
+    const int n_embd_v_gqa = prima_model_n_embd_v_gqa(model);
     if (n_embd_k_gqa <= 0 || n_embd_v_gqa <= 0) {
         LOG_ERR("Invalid model parameters,n_embd_k_gqa and n_embd_v_gqa cannot be less than 0");
         return false;
@@ -1308,7 +1308,7 @@ static bool assign_layers_to_device(
             bool is_windows = strcmp(dev.device_os, "Windows") == 0;
             GGML_ASSERT(!is_windows && "Windows is not tested yet\n");
 
-            llama_model_compute_buf_size(&c_cpu[m], &c_gpu[m], model, cparams, get_backend_type(dev.gpu_support), m, dev_info_set[0].model_bytes, w[m] > n[m], n[m] > 0);
+            prima_model_compute_buf_size(&c_cpu[m], &c_gpu[m], model, cparams, get_backend_type(dev.gpu_support), m, dev_info_set[0].model_bytes, w[m] > n[m], n[m] > 0);
 
             int  l_m          = w[m] * k;  // total number of layers assigned to device m
             int  l_m_gpu      = n[m] * k;  // number of layers assigned to device m that run on GPU
@@ -1807,7 +1807,7 @@ static bool assign_layers_to_device(
 
     for (uint32_t m = 0; m < n_world; ++m) {
         const device_info & dev = dev_info_set[m];
-        llama_model_compute_buf_size(&c_cpu[m], &c_gpu[m], model, cparams, get_backend_type(dev.gpu_support), m, dev_info_set[0].model_bytes, false, true);
+        prima_model_compute_buf_size(&c_cpu[m], &c_gpu[m], model, cparams, get_backend_type(dev.gpu_support), m, dev_info_set[0].model_bytes, false, true);
 
         if (dev_has_gpu(dev)) {
             int64_t required_mem = w[m] * b_prime;
@@ -2211,7 +2211,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
         const int64_t t_sched0 = ggml_time_ms();
         dist_role role = dist_role::WORKER;
-        if (llama_model_supports_auto_scheduler(model)) {
+        if (prima_model_supports_auto_scheduler(model)) {
             auto_done = common_dist_auto_schedule(params, model, ml, mparams, cparams, role);
         } else {
             COM_WRN("%s: the auto-scheduler does not model this architecture, falling back to the proportional split\n", __func__);
@@ -2223,11 +2223,11 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         if (auto_done && role != dist_role::WORKER) {
             // no layers here: the weights are never loaded. a forwarder keeps the ring alive,
             // an exit leaves right away
-            llama_model_loader_free(ml);
+            prima_model_loader_free(ml);
             llama_model_free(model);
             if (role == dist_role::FORWARDER) {
                 COM_INF("%s: rank %d has no layers, serving as a ring relay\n", __func__, params.rank);
-                exit(llama_dist_relay(&cparams) ? 0 : 1);
+                exit(prima_dist_relay(&cparams) ? 0 : 1);
             } else {
                 COM_INF("%s: rank %d has no layers, exit\n", __func__, params.rank);
             }
@@ -2243,8 +2243,8 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         }
 
         const int64_t t_load0 = ggml_time_ms();
-        const int rc = llama_model_load_tensors_staged(model, ml, mparams);
-        llama_model_loader_free(ml);
+        const int rc = prima_model_load_tensors_staged(model, ml, mparams);
+        prima_model_loader_free(ml);
         ml = nullptr;
 
         if (rc != 0) {
@@ -2386,7 +2386,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         tmp.n_ctx = std::min<uint32_t>(tmp.n_ctx, 512);
 
         llama_context * pctx = llama_init_from_model(model, tmp);
-        const double tps = pctx ? llama_profile_decode_tps(pctx, 8, 24) : 0.0;
+        const double tps = pctx ? prima_profile_decode_tps(pctx, 8, 24) : 0.0;
         if (pctx) {
             llama_free(pctx);
         }
@@ -2395,7 +2395,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             return;
         }
 
-        llama_dist_negotiate_windows(model, &cparams, tps);
+        prima_dist_negotiate_windows(model, &cparams, tps);
         std::copy(std::begin(cparams.n_layer_window), std::end(cparams.n_layer_window),
                   params.n_layer_window.begin());
 
@@ -2540,12 +2540,12 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         common_set_adapter_lora(lctx, params.lora_adapters);
     }
 
-    // every rank runs the warmup decode locally (llama_set_dist_local) so that all memories end up
+    // every rank runs the warmup decode locally (prima_dist_set_local) so that all memories end up
     // in the same post-warmup state. otherwise the ring would see dummy chunks and the worker ranks
     // would diverge in recurrent state from the master
     const bool dist = params.n_world > 1;
     if (dist) {
-        llama_set_dist_local(lctx, true);
+        prima_dist_set_local(lctx, true);
     }
 
     if (params.warmup) {
@@ -2592,7 +2592,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
     }
 
     if (dist) {
-        llama_set_dist_local(lctx, false);
+        prima_dist_set_local(lctx, false);
     }
 
     return res;
@@ -2618,7 +2618,7 @@ void common_dist_serve_worker(llama_context * ctx, bool handle_signals) {
         while (!g_stop.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
-        llama_dist_stop(ctx);
+        prima_dist_stop(ctx);
     });
 
     llama_batch_ext * batch = llama_batch_ext_init(ctx);
@@ -2837,7 +2837,7 @@ struct llama_model * common_model_load(const std::vector<std::string> & paths, c
 struct llama_model * common_model_load_metadata(const std::vector<std::string> & paths, const struct llama_model_params & mparams,
                                                 struct llama_model_loader ** ml) {
     if (paths.size() == 1) {
-        return llama_model_load_metadata(paths[0].c_str(), mparams, ml);
+        return prima_model_load_metadata(paths[0].c_str(), mparams, ml);
     }
 
     std::vector<const char *> c_paths;
@@ -2845,7 +2845,7 @@ struct llama_model * common_model_load_metadata(const std::vector<std::string> &
     for (const auto & path : paths) {
         c_paths.push_back(path.c_str());
     }
-    return llama_model_load_metadata_from_splits(c_paths.data(), c_paths.size(), mparams, ml);
+    return prima_model_load_metadata_from_splits(c_paths.data(), c_paths.size(), mparams, ml);
 }
 
 // distributed auto-schedule (upstream prima.cpp): every rank profiles its device against the
@@ -2877,7 +2877,7 @@ static bool common_dist_auto_schedule(common_params & params, struct llama_model
     dev_info.rank    = rank;
     dev_info.next_ip = params.next_node_ip.c_str();
 
-    llama_profile_device(&dev_info, model, ml, params.gpu_mem, params.n_predict, (int) sched.n_ctx,
+    prima_profile_device(&dev_info, model, ml, params.gpu_mem, params.n_predict, (int) sched.n_ctx,
                          params.cpuparams.n_threads, sched.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED);
 
     char *   blob      = nullptr;
@@ -2891,7 +2891,7 @@ static bool common_dist_auto_schedule(common_params & params, struct llama_model
     uint8_t * blobs[LLAMA_MAX_WORLD] = {};
     size_t    sizes[LLAMA_MAX_WORLD] = {};
 
-    llama_dist_gather_device_info(&sched, (const uint8_t *) blob, blob_size, blobs, sizes);
+    prima_dist_gather_device_info(&sched, (const uint8_t *) blob, blob_size, blobs, sizes);
     free(blob);
 
     uint32_t n_layer_window[LLAMA_MAX_WORLD] = {};
@@ -2927,13 +2927,13 @@ static bool common_dist_auto_schedule(common_params & params, struct llama_model
         }
     }
 
-    llama_dist_bcast_layer_setup(&sched, n_layer_window, n_gpu_layers);
+    prima_dist_bcast_layer_setup(&sched, n_layer_window, n_gpu_layers);
 
     uint32_t sum = 0;
     for (uint32_t r = 0; r < n_world; ++r) {
         sum += sched.n_layer_window[r];
     }
-    const uint32_t n_layer = llama_model_n_layers(model);
+    const uint32_t n_layer = prima_model_n_layers(model);
     if (sum == 0 || n_layer % sum != 0) {
         return false;
     }

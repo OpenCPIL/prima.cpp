@@ -1207,8 +1207,8 @@ float device_cuda_read_vram_bw() {
 
 // return ggml_cpy delay in kvcache in ms
 static float device_mem_copy(struct llama_model * model, enum profiler_backend_type btype, int n_threads) {
-    const int64_t n_embd_k_gqa  = llama_model_n_embd_k_gqa(model);
-    const int64_t n_embd_v_gqa  = llama_model_n_embd_v_gqa(model);
+    const int64_t n_embd_k_gqa  = prima_model_n_embd_k_gqa(model);
+    const int64_t n_embd_v_gqa  = prima_model_n_embd_v_gqa(model);
 
     std::vector<float> src_mat_k(n_embd_k_gqa, 1.0f); 
     std::vector<float> src_mat_v(n_embd_v_gqa, 1.0f); 
@@ -1351,7 +1351,7 @@ void device_get_props(struct llama_model * model, int device, struct ggml_backen
             dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_ACCEL);
         }
     } else { // type gpu
-        ggml_backend_buffer_type_t buft_type = llama_dev_buffer_type(model, device);
+        ggml_backend_buffer_type_t buft_type = prima_dev_buffer_type(model, device);
         if (buft_type != nullptr) {
             dev = ggml_backend_buft_get_device(buft_type);
         }
@@ -1485,7 +1485,7 @@ static float device_memory_access_delay(struct device_info & dev_info, struct ll
 
     const bool has_gpu = dev_info.gpu_support.cuda || dev_info.gpu_support.metal || dev_info.gpu_support.vulkan;
     if (has_gpu) {
-        llama_kv_size(&cpu_kv_size, &gpu_kv_size, model, cparams, true);
+        prima_kv_size(&cpu_kv_size, &gpu_kv_size, model, cparams, true);
 
         int64_t vram_bytes = n_bytes.nb_layer * n_gpu_layers + gpu_kv_size;
         int64_t ram_bytes  = n_bytes.nb_layer * (n_layers - n_gpu_layers) + n_bytes.nb_output + cpu_kv_size;
@@ -1496,7 +1496,7 @@ static float device_memory_access_delay(struct device_info & dev_info, struct ll
         double ram_access_delay  = (double)(ram_bytes)  / 1e6 / (dev_info.memory.cpu_read_ram_bw + EPS);
         return static_cast<float>(vram_access_delay + ram_access_delay); // ms
     } else {
-        llama_kv_size(&cpu_kv_size, &gpu_kv_size, model, cparams, false);
+        prima_kv_size(&cpu_kv_size, &gpu_kv_size, model, cparams, false);
 
         (void)n_gpu_layers;
         (void)gpu_kv_size;
@@ -1594,7 +1594,7 @@ uint64_t device_swappable_memory() {
 
 static float device_disk_access_delay(struct device_info & dev_info, struct llama_model * model, const struct llama_context_params cparams) {
     auto n_bytes     = dev_info.model_bytes;
-    int n_layers     = llama_model_n_layers(model);
+    int n_layers     = prima_model_n_layers(model);
     int n_gpu_layers = std::min(static_cast<int>(cparams.n_gpu_layers), n_layers);
     int n_vocab      = llama_vocab_n_tokens(llama_model_get_vocab(model));
 
@@ -1620,7 +1620,7 @@ static float device_disk_access_delay(struct device_info & dev_info, struct llam
     int64_t gpu_compute_buf;
 
     if (has_gpu) {
-        llama_kv_size(&cpu_kv_size, &gpu_kv_size, model, cparams, true);
+        prima_kv_size(&cpu_kv_size, &gpu_kv_size, model, cparams, true);
 
         enum backend_type backend = BACKEND_CPU;
         if (dev_info.gpu_support.metal) {
@@ -1630,12 +1630,12 @@ static float device_disk_access_delay(struct device_info & dev_info, struct llam
         } else if (dev_info.gpu_support.vulkan) {
             backend = BACKEND_VULKAN;
         }
-        llama_model_compute_buf_size(&cpu_compute_buf, &gpu_compute_buf, model, cparams, backend, 0, n_bytes, n_layers > n_gpu_layers, n_gpu_layers > 0);
+        prima_model_compute_buf_size(&cpu_compute_buf, &gpu_compute_buf, model, cparams, backend, 0, n_bytes, n_layers > n_gpu_layers, n_gpu_layers > 0);
     } else {
-        llama_kv_size(&cpu_kv_size, &gpu_kv_size, model, cparams, false);
+        prima_kv_size(&cpu_kv_size, &gpu_kv_size, model, cparams, false);
 
         enum backend_type backend = BACKEND_CPU;
-        llama_model_compute_buf_size(&cpu_compute_buf, &gpu_compute_buf, model, cparams, backend, 0, n_bytes, n_layers > n_gpu_layers, n_gpu_layers > 0);
+        prima_model_compute_buf_size(&cpu_compute_buf, &gpu_compute_buf, model, cparams, backend, 0, n_bytes, n_layers > n_gpu_layers, n_gpu_layers > 0);
     }
 
     double cpu_kv_size_gib     = static_cast<double>(cpu_kv_size) / 1024.0 / 1024.0 / 1024.0;     // convert to GiB
@@ -1709,7 +1709,7 @@ static float device_disk_access_delay(struct device_info & dev_info, struct llam
 }
 
 static float device_mem_copy_delay(struct device_info & dev_info, struct llama_model * model, const struct llama_context_params cparams) {
-    int n_layers     = llama_model_n_layers(model);
+    int n_layers     = prima_model_n_layers(model);
     int n_gpu_layers = std::min(static_cast<int>(cparams.n_gpu_layers), n_layers);
 
     float layer_delay_cpu   = dev_info.memory.mem_cpy_delay;
@@ -2388,7 +2388,7 @@ void device_print_props(struct device_info * dev_info_set, int n, struct llama_m
     LOG_INF("\n");
 
     // float latency = 0.0f;
-    // int n_layers  = llama_model_n_layers (model);
+    // int n_layers  = prima_model_n_layers (model);
     // latency += device_compute_delay      (dev_info_set[0], n_layers, cparams);
     // latency += device_memory_access_delay(dev_info_set[0], model, cparams, n_layers);
     // latency += device_disk_access_delay  (dev_info_set[0], model, cparams); // if physical memory is not enough, some mapped data will be released and reloaded later
@@ -2435,7 +2435,7 @@ static bool is_dtype_exist(const struct model_params * n_params, enum ggml_type 
     }
 }
 
-void llama_profile_device(
+void prima_profile_device(
                 struct device_info * dev_info,
          struct llama_model *        model,
       struct llama_model_loader *    ml,
@@ -2465,7 +2465,7 @@ void llama_profile_device(
     struct model_bytes  * n_bytes  = &dev_info->model_bytes;
 
     enum ggml_type inp_embd_dtype  = GGML_TYPE_F32;
-    bool known = llama_model_n_flops(model, ml, n_flops, n_params, n_bytes, n_predict, n_ctx, &inp_embd_dtype, flash_attn);
+    bool known = prima_model_n_flops(model, ml, n_flops, n_params, n_bytes, n_predict, n_ctx, &inp_embd_dtype, flash_attn);
     if (!known) {
         LOG_WRN("%s: the model needs the fallback scheduler (unsupported arch or tensors)\n", __func__);
     }

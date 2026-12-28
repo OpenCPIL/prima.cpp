@@ -893,7 +893,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
         SRV_INF("%s", "distributed worker rank - serving the ring\n");
         llama_context * lctx = ctx_server.get_llama_context();
 
-        shutdown_handler = [lctx](int) { llama_dist_stop(lctx); };
+        shutdown_handler = [lctx](int) { prima_dist_stop(lctx); };
         server_signal_handlers sig_handlers;
         if (opts.install_signal_handlers) {
             sig_handlers.install();

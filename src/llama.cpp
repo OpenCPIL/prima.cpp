@@ -521,7 +521,7 @@ struct llama_model * llama_model_load_from_file_ptr(FILE * file, struct llama_mo
     return llama_model_load_from_file_impl(nullptr, nullptr, nullptr, path_model, splits, file, params);
 }
 
-static struct llama_model * llama_model_load_metadata_impl(
+static struct llama_model * prima_model_load_metadata_impl(
         const std::string & path_model,
         std::vector<std::string> & splits,
         struct llama_model_params params,
@@ -548,7 +548,7 @@ static struct llama_model * llama_model_load_metadata_impl(
     return st.model;
 }
 
-struct llama_model * llama_model_load_metadata(
+struct llama_model * prima_model_load_metadata(
         const char * path_model,
         struct llama_model_params params,
         struct llama_model_loader ** out_ml) {
@@ -557,10 +557,10 @@ struct llama_model * llama_model_load_metadata(
         return nullptr;
     }
     std::vector<std::string> splits = {};
-    return llama_model_load_metadata_impl(path_model, splits, params, out_ml);
+    return prima_model_load_metadata_impl(path_model, splits, params, out_ml);
 }
 
-struct llama_model * llama_model_load_metadata_from_splits(
+struct llama_model * prima_model_load_metadata_from_splits(
         const char ** paths,
         size_t n_paths,
         struct llama_model_params params,
@@ -575,10 +575,10 @@ struct llama_model * llama_model_load_metadata_from_splits(
         splits.push_back(paths[i]);
     }
     const std::string path_model = splits.front();
-    return llama_model_load_metadata_impl(path_model, splits, params, out_ml);
+    return prima_model_load_metadata_impl(path_model, splits, params, out_ml);
 }
 
-int llama_model_load_tensors_staged(
+int prima_model_load_tensors_staged(
         struct llama_model * model,
         struct llama_model_loader * ml,
         struct llama_model_params params) {
@@ -634,7 +634,7 @@ int llama_model_load_tensors_staged(
     return 0;
 }
 
-void llama_model_loader_free(struct llama_model_loader * ml) {
+void prima_model_loader_free(struct llama_model_loader * ml) {
     delete ml;
 }
 

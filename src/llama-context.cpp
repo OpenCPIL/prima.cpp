@@ -5308,11 +5308,11 @@ void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool valu
     ctx->set_embeddings_layer_inp(lid, value);
 }
 
-void llama_set_dist_local(llama_context * ctx, bool value) {
+void prima_dist_set_local(llama_context * ctx, bool value) {
     ctx->dist_local = value;
 }
 
-double llama_profile_decode_tps(llama_context * ctx, int32_t n_prefill, int32_t n_measure) {
+double prima_profile_decode_tps(llama_context * ctx, int32_t n_prefill, int32_t n_measure) {
     if (!ctx || n_prefill < 1 || n_measure < 1) {
         return 0.0;
     }
@@ -5384,7 +5384,7 @@ double llama_profile_decode_tps(llama_context * ctx, int32_t n_prefill, int32_t 
     return t1 > t0 ? (double) n_measure * 1e6 / (double) (t1 - t0) : 0.0;
 }
 
-void llama_dist_stop(llama_context * ctx) {
+void prima_dist_stop(llama_context * ctx) {
     ctx->dist_stop.store(true);
 }
 
