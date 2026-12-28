@@ -5,13 +5,13 @@
 #include "build-info.h"
 #include "common.h"
 
-#include "../src/llama-dist-topo.h"
+#include "../src/prima-dist-topo.h"
 #include "../src/llama-ext.h"
 
 #include "fit.h"
 #include "log.h"
 #include "llama.h"
-#include "profiler.h"
+#include "prima-profiler.h"
 #include "sampling.h"
 #include "speculative.h"
 #include "unicode.h"

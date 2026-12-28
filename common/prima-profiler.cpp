@@ -1,5 +1,5 @@
 #include "log.h"
-#include "profiler.h"
+#include "prima-profiler.h"
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "llama.h"

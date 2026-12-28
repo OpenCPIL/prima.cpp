@@ -1,7 +1,7 @@
 // distributed topology after weak-device removal (F6): pure functions, no sockets, no model.
 // checks the role of every original rank, the compact ranks and the compact tables.
 
-#include "llama-dist-topo.h"
+#include "prima-dist-topo.h"
 
 #include <cstdio>
 #include <vector>
@@ -23,7 +23,7 @@ static dist_topo run(std::vector<uint32_t> lw, std::vector<uint32_t> ngl) {
 }
 
 int main() {
-    std::printf("test-dist-topo\n");
+    std::printf("test-prima-dist-topo\n");
 
     {
         std::printf("  all workers\n");
@@ -86,6 +86,6 @@ int main() {
         CHECK(t.ok && t.n_world == 1 && t.role[0] == dist_role::WORKER, "single rank must stay a worker");
     }
 
-    std::printf("test-dist-topo: %s (%d failure(s))\n", failures ? "FAIL" : "OK", failures);
+    std::printf("test-prima-dist-topo: %s (%d failure(s))\n", failures ? "FAIL" : "OK", failures);
     return failures ? 1 : 0;
 }

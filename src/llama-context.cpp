@@ -5765,7 +5765,7 @@ int llama_context::decode(const llama_batch & batch_inp) {
 }
 
 //
-// distributed inference (world > 1) over layer windows - see src/llama-dist.h
+// distributed inference (world > 1) over layer windows - see src/prima-dist.h
 //
 
 static bool llama_dist_arch_dual(const llama_model & model) {

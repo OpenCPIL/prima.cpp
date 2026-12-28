@@ -16,7 +16,7 @@ set(LLAMA_CORE_SOURCES
     llama-chat.cpp
     llama-context.cpp
     llama-cparams.cpp
-    llama-dist.cpp
+    prima-dist.cpp
     llama-grammar.cpp
     llama-graph.cpp
     llama-hparams.cpp
@@ -74,7 +74,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(llama PUBLIC ggml PRIVATE Threads::Threads)
 
 # distributed inference (world > 1) talks over ZeroMQ. without libzmq the library
-# still builds, but starting a context with n_world > 1 aborts (see src/llama-dist.cpp)
+# still builds, but starting a context with n_world > 1 aborts (see src/prima-dist.cpp)
 find_package(PkgConfig QUIET)
 if (PkgConfig_FOUND)
     pkg_check_modules(ZMQ IMPORTED_TARGET libzmq)

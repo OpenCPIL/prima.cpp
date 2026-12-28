@@ -59,8 +59,8 @@ add_library(${TARGET}
     ${LLAMA_CHAT_PARSERS_SOURCES}
     arg.cpp
     arg.h
-    profiler.cpp
-    profiler.h
+    prima-profiler.cpp
+    prima-profiler.h
     base64.hpp
     chat-auto-parser-generator.cpp
     chat-auto-parser-helpers.cpp

@@ -6,7 +6,7 @@
 #include "ggml-backend.h"
 #include "ggml-opt.h"
 #include "gguf.h"
-#include "llama-profiler.h"
+#include "prima-profiler.h"
 
 #include <stddef.h>
 #include <stdint.h>

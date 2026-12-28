@@ -6,7 +6,7 @@
 #include <vector>
 
 //
-// distributed inference (world > 1) over layer windows, see docs/migration-v120.md
+// distributed inference (world > 1) over layer windows
 //
 // rank 0 (master) owns the last window and the output head; the layer ring walks
 // [1, 2, ..., n_world-1, 0]. per ubatch, the master sends the batch meta to rank 1;

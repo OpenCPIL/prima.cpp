@@ -18,7 +18,7 @@
 #include "llama-memory-hybrid-iswa.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
-#include "llama-dist.h" // llama_cparams_owns_layer (layer-window / cyclic ring ownership)
+#include "prima-dist.h" // llama_cparams_owns_layer (layer-window / cyclic ring ownership)
 
 #include "llama.h"
 #include "models/models.h"

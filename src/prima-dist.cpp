@@ -1,12 +1,12 @@
 //
 // distributed inference (world > 1) over layer windows
 //
-// see src/llama-dist.h for the design and docs/migration-v120.md for the context.
+// see src/prima-dist.h for the design.
 // the ZMQ parts are compiled only with LLAMA_USE_ZMQ (libzmq detected in src/CMakeLists.txt);
 // the transport entry points abort otherwise.
 //
 
-#include "llama-dist.h"
+#include "prima-dist.h"
 
 #include "llama-impl.h"
 #include "llama-context.h"

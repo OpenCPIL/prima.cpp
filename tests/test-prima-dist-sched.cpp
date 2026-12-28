@@ -5,7 +5,7 @@
 // without HiGHS the scheduler runs the proportional split, the LP-only checks are skipped.
 
 #include "common.h"
-#include "profiler.h"
+#include "prima-profiler.h"
 #include "llama.h"
 
 #include <cstdio>
@@ -156,13 +156,13 @@ int main(int argc, char ** argv) {
     llama_model_loader * ml = nullptr;
     llama_model * model = llama_model_load_metadata(path.c_str(), mparams, &ml);
     if (model == nullptr || ml == nullptr) {
-        std::printf("test-dist-sched: SKIP (cannot load metadata of '%s')\n", path.c_str());
+        std::printf("test-prima-dist-sched: SKIP (cannot load metadata of '%s')\n", path.c_str());
         llama_backend_free();
         return 0;
     }
 
     const uint32_t n_layer = llama_model_n_layers(model);
-    std::printf("test-dist-sched: %s, %u layers\n", path.c_str(), n_layer);
+    std::printf("test-prima-dist-sched: %s, %u layers\n", path.c_str(), n_layer);
 
     CHECK(llama_model_supports_auto_scheduler(model), "the fixture arch must be LP-supported");
 
@@ -310,9 +310,9 @@ int main(int argc, char ** argv) {
     llama_backend_free();
 
     if (failures) {
-        std::printf("test-dist-sched: FAIL (%d)\n", failures);
+        std::printf("test-prima-dist-sched: FAIL (%d)\n", failures);
         return 1;
     }
-    std::printf("test-dist-sched: OK\n");
+    std::printf("test-prima-dist-sched: OK\n");
     return 0;
 }

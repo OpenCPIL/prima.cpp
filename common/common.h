@@ -491,7 +491,7 @@ struct common_params {
     int32_t n_outputs_max         =     0; // max outputs in a batch (0 = n_batch)
     int32_t n_outputs_max_per_seq =     1; // max outputs per sequence
 
-    // distributed inference over layer windows (see src/llama-dist.h)
+    // distributed inference over layer windows (see src/prima-dist.h)
     int32_t n_world               =     1; // number of ranks
     int32_t rank                  =     0; // this process's rank, 0 = master
     std::array<uint32_t, LLAMA_MAX_WORLD> n_layer_window = {}; // layers per rank, -lw "16,8"

@@ -16,10 +16,10 @@ TIMEOUT=${TIMEOUT:-1200}
 TAG=${TAG:-hs}
 rc=0
 
-if [ ! -x "$BIN/test-dist-sched" ]; then
-    echo "  unit: SKIP (test-dist-sched not built)"
+if [ ! -x "$BIN/test-prima-dist-sched" ]; then
+    echo "  unit: SKIP (test-prima-dist-sched not built)"
 else
-    if "$BIN/test-dist-sched" ../f16-llama-24l.gguf >/tmp/v120-lp-$TAG-unit.log 2>&1; then
+    if "$BIN/test-prima-dist-sched" ../f16-llama-24l.gguf >/tmp/v120-lp-$TAG-unit.log 2>&1; then
         echo "  unit (synthetic profiles): OK"
     else
         echo "  unit (synthetic profiles): FAIL"

@@ -3,7 +3,7 @@
 #include "llama.h"
 #include "llama-ext.h"
 #include "llama-cparams.h"
-#include "llama-dist.h"
+#include "prima-dist.h"
 #include "llama-graph.h"
 #include "llama-adapter.h"
 #include "llama-impl.h"
@@ -135,7 +135,7 @@ struct llama_context {
     void set_embeddings_layer_inp_dev(bool value);
 
     //
-    // distributed inference (world > 1) - see src/llama-dist.h
+    // distributed inference (world > 1) - see src/prima-dist.h
     //
 
     // cyclic piped-ring: a dedicated backend scheduler and graph result per stage - mirrors the
@@ -195,7 +195,7 @@ struct llama_context {
     std::atomic<bool> dist_stop{ false }; // async stop request for the worker serve loop
     bool dist_hello_done = false;
 
-    // ring liveness (llama-dist.cpp): the master pings the ring, the ranks relay the pings and the
+    // ring liveness (prima-dist.cpp): the master pings the ring, the ranks relay the pings and the
     // master receives its own ping back. dist_ring_seen switches a rank from the startup timeout to
     // the idle timeout
     std::thread       dist_ping;

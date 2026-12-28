@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate tiny synthetic GGUF models for validating prima.cpp arch support.
 
-Usage: python3 gen_synthetic_gguf.py <arch> <out.gguf>
+Usage: python3 prima-gen-synthetic-gguf.py <arch> <out.gguf>
 Supported archs: qwen3moe, qwen3, qwen2, qwen2moe, qwen
 
 Uses only numpy + the repo's gguf-py (torch-free). Weights are small random
