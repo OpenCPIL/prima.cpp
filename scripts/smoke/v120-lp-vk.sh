@@ -90,7 +90,7 @@ run_case "vk auto -ngl 4" "-ngl 4" || true
 LOG_NGL4=${CASE_LOG:-}; LOG_WORKER_NGL4=${CASE_LOG_W:-}
 
 final_ngl() { # master: the GPU layers of the context that was actually created
-    grep -a "final rank $2 of 2" "$1" | tail -1 | sed 's/.*: window [0-9]* layers, //; s/ on GPU//'
+    grep -a "final rank $2 of " "$1" | tail -1 | sed 's/.*, //; s/ on GPU//'
 }
 
 # the CPU worker may never carry GPU layers, whichever path ran

@@ -2410,9 +2410,13 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         cparams.n_gpu_layers = 0; // a process without a GPU backend cannot offload, whatever -ngl says
     }
 
-    if (cparams.n_world > 1) {
-        COM_INF("%s: final rank %u of %u: window %u layers, %u on GPU\n", __func__,
-                cparams.rank, cparams.n_world, cparams.n_layer_window[cparams.rank], cparams.n_gpu_layers);
+    if (dist_auto) {
+        if (cparams.n_world > 1) {
+            COM_INF("%s: final rank %u of %u: window %u layers, %u on GPU\n", __func__,
+                    cparams.rank, cparams.n_world, cparams.n_layer_window[cparams.rank], cparams.n_gpu_layers);
+        } else {
+            COM_INF("%s: final rank %u of 1: local, %u on GPU\n", __func__, cparams.rank, cparams.n_gpu_layers);
+        }
     }
 
     llama_context * lctx = llama_init_from_model(model, cparams);

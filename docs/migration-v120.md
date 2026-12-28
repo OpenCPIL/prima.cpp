@@ -387,11 +387,15 @@ Tiers (all on the current HEAD):
   about 11 s later with "lost the ring" (idle timeout 10 s in the tier).
 - regressions on the current HEAD: `v120-world2-local`, `v120-cycles`,
   `v120-prefetch`, `v120-server-local`, `v120-server-extra`, `v120-lp` (HiGHS and
-  no-HiGHS). `v120-lp-vk` (Vulkan master) was last run before the heartbeat.
+  no-HiGHS), `v120-lp-vk` (Vulkan master, 1B): OK, `-ngl 4` caps the master at 4.
+  the `-gm 1` check passes only as "not higher": the default and the -gm run both
+  give 16 GPU layers, so no shift is shown. the tier prints the final line also
+  for a lone master ("local") now.
 
 Open items carried into stage 7 and the acceptance:
-- Vulkan master under the 3-rank removal path is not run yet (the Vulkan tiers
-  ran before the heartbeat and the removal relay).
+- the Vulkan master with a removed rank (the lone-master case above) is covered;
+  the Vulkan master with a live relay (3 ranks, a Vulkan master) is not run yet.
+- `-gm` does not move the split on the test model (see above).
 - `cycles -k 2` on the two-rank LP path is covered only when the LP keeps both
   ranks; the tier does not force that.
 - the speed fallback with `-k` > 1 is rejected in code; no live tier triggers it.
