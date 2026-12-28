@@ -1379,17 +1379,15 @@ float device_vulkan_flops(struct llama_model * model, enum ggml_type src0t, enum
 }
 
 float device_vulkan_read_vram_bw() {
-    if (!device_has_vulkan()) {
-        return 0.0f;
-    }
-    return device_read_vram_bw(PROFILER_BACKEND_TYPE_VULKAN);
+    // not measured: an extra Vulkan backend created here corrupted the device state of the
+    // model that decodes afterwards. the scheduler does not use this number (see assign_layers)
+    return 0.0f;
 }
 
 float device_vulkan_mem_copy(struct llama_model * model) {
-    if (!device_has_vulkan()) {
-        return 0.0f;
-    }
-    return device_mem_copy(model, PROFILER_BACKEND_TYPE_VULKAN, 4);
+    // not measured, see device_vulkan_read_vram_bw: the KV copy cost on Vulkan is treated as 0
+    (void) model;
+    return 0.0f;
 }
 
 static float device_compute_delay(struct device_info & dev_info, int n_layers, const struct llama_context_params cparams) {

@@ -1601,15 +1601,22 @@ static bool assign_layers_to_device(
             HighsStatus return_status = highs.passModel(lp_model);
             GGML_ASSERT(return_status == HighsStatus::kOk && "Failed to pass model\n");
 
-            // run the solver
+            // run the solver; the SIGABRT hook only lives for this call, a later abort elsewhere
+            // in the process must not be turned into an uncaught exception
+            bool solver_ok = true;
+            const auto prev_abrt = std::signal(SIGABRT, highs_handler);
             try {
-                std::signal(SIGABRT, highs_handler);
                 return_status = highs.run();
-                GGML_ASSERT(return_status == HighsStatus::kOk && "Failed to run the solver\n");
-            } catch (const HiGHSException &e) {
+            } catch (const HiGHSException &) {
+                solver_ok = false;
+            }
+            std::signal(SIGABRT, prev_abrt);
+
+            if (!solver_ok) {
                 LOG_INF("Failed to run the solver when k = %d: unknown exception\n", k);
                 continue;
             }
+            GGML_ASSERT(return_status == HighsStatus::kOk && "Failed to run the solver\n");
 
             // get the solution
             const HighsModelStatus & model_status = highs.getModelStatus();
@@ -2373,6 +2380,15 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             table += " " + std::to_string(cparams.n_layer_window[r]);
         }
         COM_INF("%s: negotiated windows:%s\n", __func__, table.c_str());
+    }
+
+    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) == nullptr) {
+        cparams.n_gpu_layers = 0; // a process without a GPU backend cannot offload, whatever -ngl says
+    }
+
+    if (cparams.n_world > 1) {
+        COM_INF("%s: final rank %u of %u: window %u layers, %u on GPU\n", __func__,
+                cparams.rank, cparams.n_world, cparams.n_layer_window[cparams.rank], cparams.n_gpu_layers);
     }
 
     llama_context * lctx = llama_init_from_model(model, cparams);

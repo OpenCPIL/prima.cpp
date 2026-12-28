@@ -20,6 +20,8 @@ PORT=${PORT:-31000}
 TIMEOUT=${TIMEOUT:-1200}
 TAG=${TAG:-vk}
 rc=0
+CASE_LOG=""
+CASE_LOG_W=""
 
 # the LP block lists the ranks in order: "N Layer Window : w" and "N GPU Layers : g" per device
 lp_block() { # log -> "w0 g0 w1 g1 ..."
@@ -75,32 +77,35 @@ run_case() { # name flags
     local path; path=$(scheduler_path "$log0")
     echo "  $name: OK ($path, master+worker [w ngl]: $(lp_block "$log0"))"
     CASE_LOG=$log0
+    CASE_LOG_W=$log1
+    echo "    final: master $(grep -a "final rank 0 of 2" "$log0" | tail -1 | sed 's/.*final rank //'), worker $(grep -a "final rank 1 of 2" "$log1" | tail -1 | sed 's/.*final rank //')"
     return 0
 }
 
 run_case "vk auto" "" || true
-LOG_AUTO=$CASE_LOG
+LOG_AUTO=${CASE_LOG:-}; LOG_WORKER_AUTO=${CASE_LOG_W:-}
 run_case "vk auto -gm 1" "-gm 1" || true
-LOG_GM1=$CASE_LOG
+LOG_GM1=${CASE_LOG:-}; LOG_WORKER_GM1=${CASE_LOG_W:-}
 run_case "vk auto -ngl 4" "-ngl 4" || true
-LOG_NGL4=$CASE_LOG
+LOG_NGL4=${CASE_LOG:-}; LOG_WORKER_NGL4=${CASE_LOG_W:-}
 
-ngl0_of() { lp_block "$1" | awk '{print $2}'; }
-worker_ngl_of() { lp_block "$1" | awk '{print $4}'; }
+final_ngl() { # master: the GPU layers of the context that was actually created
+    grep -a "final rank $2 of 2" "$1" | tail -1 | sed 's/.*: window [0-9]* layers, //; s/ on GPU//'
+}
 
 # the CPU worker may never carry GPU layers, whichever path ran
-for L in "$LOG_AUTO" "$LOG_GM1" "$LOG_NGL4"; do
+for L in "$LOG_WORKER_AUTO" "$LOG_WORKER_GM1" "$LOG_WORKER_NGL4"; do
     [ -n "$L" ] || continue
-    wn=$(worker_ngl_of "$L")
+    wn=$(final_ngl "$L" 1)
     if [ -n "$wn" ] && [ "$wn" -ne 0 ]; then
         echo "  worker GPU layers: FAIL ($wn in $L)"
         rc=1
     fi
 done
 
-default_ngl=$(ngl0_of "$LOG_AUTO")
-gm1_ngl=$(ngl0_of "$LOG_GM1")
-cap_ngl=$(ngl0_of "$LOG_NGL4")
+default_ngl=$(final_ngl "$LOG_AUTO" 0)
+gm1_ngl=$(final_ngl "$LOG_GM1" 0)
+cap_ngl=$(final_ngl "$LOG_NGL4" 0)
 
 if [ -z "$default_ngl" ] || [ "$default_ngl" -eq 0 ]; then
     echo "  --gpu-mem / -ngl: not exercised (the LP kept the master at 0 GPU layers for this model)"

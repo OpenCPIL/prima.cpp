@@ -321,3 +321,17 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
        split; device removal proper is stage 6.
      * the speed fallback ignores -k (see above).
      * server-extra was not re-run after the LP changes; it runs before PR.
+
+   update after the Vulkan rerun (Llama-3.2-1B, 16 layers):
+   - the Vulkan profiling probes (read_vram, mem_copy) created an extra Vulkan
+     backend; after it was freed the next model decoded hung in the ring (both
+     ranks in llama_dist_recv). The probes are now not measured (0); the
+     scheduler did not use read_vram, and the KV copy term is small.
+   - the SIGABRT hook for HiGHS is restored after each solver call (it used to
+     stay installed and turned a later abort into an uncaught exception).
+   - a process without a GPU backend never offloads layers, whatever -ngl says.
+   - the tier reads the final context configuration ("final rank") instead of
+     the intermediate LP table, which is not what runs once a rank is dropped.
+   - observed: -ngl 4 limits the master to 4 GPU layers; -gm still does not move
+     the split for this model (the LP keeps 0 GPU layers), and dropping a rank
+     loses the LP table (speed fallback), which stage 6 is meant to fix.
