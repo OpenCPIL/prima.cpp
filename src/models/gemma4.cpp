@@ -205,7 +205,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     }
 
     // important: do not normalize weights for raw embeddings input (i.e. encoded image emdeddings)
-    // prima: fork hook (see src/prima-*.cpp)
+    // prima: gemma4: raw embedding input for the window
     ggml_tensor * inp_embd_raw = nullptr;
     inpL = build_inp_embd(model.tok_embd, sqrtf(n_embd), &inp_embd_raw);
     cb(inpL, "inp_scaled", -1);
@@ -254,7 +254,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
     ggml_tensor * inp_prune_ids = nullptr;
     ggml_tensor * inp_prune_keep = nullptr;
-    // prima: fork hook (see src/prima-*.cpp)
+    // prima: gemma4: out-ids crop skipped for prefix windows
     ggml_tensor * inp_out_ids = (prune_shared || is_prefix) ? nullptr : build_inp_out_ids();
 
     // prima: layer window [window_lo, window_hi)

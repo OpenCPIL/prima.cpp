@@ -161,7 +161,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
-    // prima: ring transport
+    // prima: layer window bounds
     // layer-window: build only layers [window_lo, window_hi); hi < 0 means n_layer.
     int32_t win_lo, win_hi;
     llama_dist_window_bounds(cparams, (int32_t) n_layer, win_lo, win_hi);

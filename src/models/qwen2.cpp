@@ -59,7 +59,7 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
-    // prima: boundary hidden state output for the ring
+    // prima: layer window bounds
     // layer-window: build only layers [window_lo, window_hi); hi < 0 means n_layer.
     // A context with hi < n_layer outputs the layer-input hidden state at hi
     // (via res->t_layer_inp and cparams.embeddings_layer_inp) instead of logits.

@@ -3205,7 +3205,7 @@ common_params common_base_params_to_speculative(const common_params & params) {
     result.embedding    = false;
     result.pooling_type = LLAMA_POOLING_TYPE_UNSPECIFIED;
 
-    // prima: cyclic ring cycles
+    // prima: draft model stays on the master, whole (no ring)
     // the draft model is never split: it lives on the master, whole, outside the ring
     result.n_world       = 1;
     result.rank          = 0;

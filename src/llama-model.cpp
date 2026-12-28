@@ -3565,7 +3565,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         }
                     }
 
-                    // prima: cyclic ring cycles
+                    // prima: layer window memory filters
                     // layer-window: the context owns only the cyclic stage blocks (world > 1)
                     //   or the [window_lo, window_hi) range; restrict both memories accordingly
                     const bool win_active =
@@ -3674,7 +3674,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         }
                     }
 
-                    // prima: cyclic ring cycles
+                    // prima: layer window KV allocation filter
                     // layer-window: allocate KV only for the layers this context owns
                     //   (cyclic stage blocks in distributed mode, a plain range otherwise)
                     if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !mtp_on_hybrid_qwen && !mtp_on_hybrid_nemotron &&
@@ -3802,7 +3802,7 @@ llama_model_params llama_model_default_params() {
     llama_model_params result = {
         /*.devices                     =*/ nullptr,
         /*.tensor_buft_overrides       =*/ nullptr,
-        // prima: GPU layers per ring rank
+        // prima: default n_gpu_layers = 0 (upstream prima.cpp)
         /*.n_gpu_layers                =*/ 0,
         /*.split_mode                  =*/ LLAMA_SPLIT_MODE_LAYER,
         /*.load_mode                   =*/ LLAMA_LOAD_MODE_AUTO,
@@ -3828,7 +3828,7 @@ llama_model_params llama_model_default_params() {
     };
 
 #ifdef GGML_USE_METAL
-    // prima: GPU layers per ring rank
+    // prima: default Metal: all layers on GPU
     // note: we usually have plenty of VRAM, so by default offload all layers to the GPU
     result.n_gpu_layers = 999;
 #endif

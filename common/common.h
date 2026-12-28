@@ -493,7 +493,7 @@ struct common_params {
     int32_t n_outputs_max         =     0; // max outputs in a batch (0 = n_batch)
     int32_t n_outputs_max_per_seq =     1; // max outputs per sequence
 
-    // prima: output head placement (keep_out_in_*)
+    // prima: distributed params (world, rank, windows, ports)
     // distributed inference over layer windows (see src/prima-dist.h)
     int32_t n_world               =     1; // number of ranks
     int32_t rank                  =     0; // this process's rank, 0 = master
@@ -523,7 +523,7 @@ struct common_params {
     // offload params
     std::vector<ggml_backend_dev_t> devices; // devices to use for offloading
 
-    // prima: GPU layers per ring rank
+    // prima: default n_gpu_layers = 0 (upstream prima.cpp)
     int32_t n_gpu_layers       = 0;     // number of layers to store in VRAM (0 - do not offload by default, -1 is auto, <= -2 is all)
     int32_t main_gpu           = 0;     // the GPU that is used for scratch and small tensors
     float   tensor_split[128]  = {0};   // how split tensors should be distributed across GPUs

@@ -56,7 +56,7 @@ std::unique_ptr<llm_graph_context> llama_model_qwen3::build_arch_graph(const llm
 
 llama_model_qwen3::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
     ggml_tensor * cur = build_backbone();
-    // prima: fork hook (see src/prima-*.cpp)
+    // prima: prefix window: backbone returns no logits
     if (!cur) {
         return; // prefix window: the backbone stopped at the boundary, no logits here
     }
@@ -77,7 +77,7 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
-    // prima: ring transport
+    // prima: layer window bounds
     // layer-window: build only layers [win_lo, win_hi); hi < 0 means n_layer
     int32_t win_lo, win_hi;
     llama_dist_window_bounds(cparams, (int32_t) n_layer, win_lo, win_hi);

@@ -1594,7 +1594,7 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
     }
 }
 
-// prima: fork hook (see src/prima-*.cpp)
+// prima: layer window: architectures that honor window_lo/window_hi
 bool llm_arch_supports_layer_window(const llm_arch & arch) {
     switch (arch) {
         case LLM_ARCH_LLAMA:

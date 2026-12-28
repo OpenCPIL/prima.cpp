@@ -70,7 +70,7 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
 
     inpL = build_inp_embd(model.tok_embd);
 
-    // prima: ring transport
+    // prima: layer window bounds
     // layer-window: build only layers [win_lo, win_hi); hi < 0 means n_layer
     int32_t win_lo, win_hi;
     llama_dist_window_bounds(cparams, (int32_t) n_layer, win_lo, win_hi);

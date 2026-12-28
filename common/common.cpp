@@ -1296,7 +1296,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
     common_fit_apply(params, mparams, cparams);
 
-    // prima: fork public API
+    // prima: distributed auto-schedule: staged metadata load
     // distributed auto-schedule: with world > 1 and no -lw, load the model metadata first, solve
     // the layer table over the ring, then materialise only this rank's window (stage 5 of F5)
     const bool dist_auto = params.n_world > 1 && params.n_layer_window[0] == 0 && !model_only;
@@ -1472,7 +1472,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         cparams.n_samplers = pimpl->samplers_seq_config.size();
     }
 
-    // prima: cyclic ring cycles
+    // prima: distributed auto-schedule: proportional fallback
     // distributed auto-schedule fallback: with world > 1 and no -lw, measure this rank on a
     // temporary full context and negotiate the layer table over the ring before the real
     // windowed context is created. the LP path above already filled the table (auto_done)
@@ -1648,7 +1648,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         common_set_adapter_lora(lctx, params.lora_adapters);
     }
 
-    // prima: fork public API
+    // prima: distributed warmup decode runs locally
     // every rank runs the warmup decode locally (prima_dist_set_local) so that all memories end up
     // in the same post-warmup state. otherwise the ring would see dummy chunks and the worker ranks
     // would diverge in recurrent state from the master
@@ -1700,7 +1700,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         res->reset_samplers();
     }
 
-    // prima: fork public API
+    // prima: leave local decode mode after warmup
     if (dist) {
         prima_dist_set_local(lctx, false);
     }
@@ -1849,7 +1849,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
         mparams.devices = params.devices.data();
     }
 
-    // prima: GPU layers per ring rank
+    // prima: -ngl handling: GPU layers
     // 0 (unset) and 'auto' leave the model default so common_fit_params can choose;
     // an explicit count or 'all' (<= -2) is applied directly
     if (params.n_gpu_layers > 0 || params.n_gpu_layers <= -2) {
@@ -1924,7 +1924,7 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.n_outputs_max_per_seq = std::max(params.n_outputs_max_per_seq, 0);
     cparams.n_batch           = params.n_batch;
     cparams.n_ubatch          = params.n_ubatch;
-    // prima: output head placement (keep_out_in_*)
+    // prima: distributed context params (world, rank, windows, ports)
     cparams.n_world           = params.n_world;
     cparams.rank              = params.rank;
     std::copy(params.n_layer_window.begin(), params.n_layer_window.end(), std::begin(cparams.n_layer_window));

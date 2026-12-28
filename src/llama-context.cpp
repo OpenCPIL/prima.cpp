@@ -260,7 +260,7 @@ llama_context::llama_context(
     cparams.rope_scaling_type = params.rope_scaling_type;
     cparams.pooling_type      = params.pooling_type;
 
-    // prima: per-stage scheduler and graph (ring)
+    // prima: layer window setup before create_memory
     // layer-window: set before create_memory so the memories can filter layers
     cparams.window_lo = params.window_lo;
     cparams.window_hi = params.window_hi;
@@ -793,7 +793,7 @@ llama_context::llama_context(
         ctx_parent->ctx_children.push_back(this);
     }
 
-    // prima: dist registry: memory -> master context, KV ops go to the ring
+    // prima: ring init + registry (constructor)
     if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT) {
         llama_dist_init(this);
 
@@ -809,7 +809,7 @@ llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
 
-    // prima: dist registry: memory -> master context, KV ops go to the ring
+    // prima: ring free + registry erase (destructor)
     if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT) {
         if (cparams.rank == 0) {
             std::lock_guard<std::mutex> guard(llama_dist_registry_mutex());
@@ -2169,7 +2169,7 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
-// prima: fork hook (see src/prima-*.cpp)
+// prima: process_ubatch: apply_mem flag for ring stages
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret, bool apply_mem) {
     if (mctx && apply_mem && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
@@ -2950,7 +2950,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_tokens_prev  += ubatch.n_tokens;
     } while (mctx->next());
 
-    // prima: stage scheduler lookup (ring)
+    // prima: reset stage scheduler after decode
     // the last ring stage's scheduler stays active through the extraction block above
     sched_stage_active = nullptr;
 
@@ -3214,7 +3214,7 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
         }
         ggml_tensor * t = res->get_layer_inp((int) il);
         if (!t) {
-            // prima: fork hook (see src/prima-*.cpp)
+            // prima: extract_layer_inputs: cyclic stage graph may not reach layer il
             // cyclic ring windows: this graph is a stage that does not reach layer il
             continue;
         }
@@ -3547,7 +3547,7 @@ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph 
 
 ggml_status llama_context::graph_compute(
             ggml_cgraph * gf,
-                   // prima: synchronous submit for ring stages
+                   // prima: graph_compute: sync_submit parameter for ring stages
                    bool   batched,
                    bool   sync_submit) {
     int n_threads        = batched ? cparams.n_threads_batch : cparams.n_threads;
@@ -4904,7 +4904,7 @@ llama_context_params llama_context_default_params() {
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
-        // prima: output head placement (keep_out_in_*)
+        // prima: layer window defaults
         /*.window_lo                   =*/ 0,
         /*.window_hi                   =*/ -1,
         /*.n_world                     =*/ 1,
@@ -5619,7 +5619,7 @@ int llama_context::decode(const llama_batch & batch_inp) {
     return decode(*compat.batch_ext);
 }
 
-// prima: fork hook (see src/prima-*.cpp)
+// prima: distributed inference section (ring)
 //
 // distributed inference (world > 1) over layer windows - see src/prima-dist.h
 //

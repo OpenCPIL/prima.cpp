@@ -24,7 +24,7 @@ struct llama_cparams {
 
     int32_t  nextn_layer_offset = 0;
 
-    // prima: cyclic ring cycles
+    // prima: layer window [window_lo, window_hi)
     // layer-window: build only layers [window_lo, window_hi) in this context.
     // window_hi < 0 means n_layer. Windows must cover the whole model.
     // for world > 1 this is the window of the ring cycle being decoded (cparams.n_cycles),

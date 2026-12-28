@@ -23,7 +23,7 @@ struct llama_model;
 class llama_batch_allocr;
 class llama_moe_cache;
 
-// prima: fork hook (see src/prima-*.cpp)
+// prima: zmq forward declarations for ring sockets
 namespace zmq {
     class context_t;
     class socket_t;
@@ -243,7 +243,7 @@ struct llama_context {
                 const llama_ubatch & ubatch,
                     llm_graph_type   gtype,
             llama_memory_context_i * mctx,
-                       // prima: fork hook (see src/prima-*.cpp)
+                       // prima: process_ubatch: apply_mem flag for ring stages
                        ggml_status & ret,
                        bool apply_mem = true);
 

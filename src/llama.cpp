@@ -332,7 +332,7 @@ llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set
 
         bool ok = llama_prepare_model_devices(params, model_ptr.get());
         if (!ok) {
-            // prima: fork hook (see src/prima-*.cpp)
+            // prima: staged load: prepare devices failure path
             return res;
         }
 
@@ -369,7 +369,7 @@ llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set
 
         if (params.vocab_only) {
             LLAMA_LOG_INFO("%s: vocab only - skipping tensors\n", __func__);
-            // prima: staged load entry (metadata, then tensors)
+            // prima: staged load result status
             res.status = 0;
             res.model  = model_ptr.release();
             return res;
@@ -383,12 +383,12 @@ llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set
         }
 
         if (!model->load_tensors(ml)) {
-            // prima: staged load entry (metadata, then tensors)
+            // prima: staged load result status
             res.status = -2;
             return res;
         }
 
-        // prima: staged load entry (metadata, then tensors)
+        // prima: staged load result status
         res.status = 0;
         res.model  = model_ptr.release();
         return res;
@@ -408,7 +408,7 @@ static std::pair<int, llama_model *> llama_model_load(struct gguf_context * meta
         }
         return {st.status, nullptr};
     }
-    // prima: fork hook (see src/prima-*.cpp)
+    // prima: normal load wrapper around the staged loader
     return {0, st.model};
 }
 
