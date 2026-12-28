@@ -180,6 +180,41 @@ static void dist_ping_loop(std::string endp, std::atomic<bool> * stop) {
     }
 }
 
+// the master waits until its own ping came around the ring. a ping is only forwarded from inside
+// llama_dist_recv, which every worker reaches after its init drain, so no decode message can be
+// dropped by a peer that is still starting up
+static void dist_wait_ring(llama_context * ctx) {
+    const auto t0 = std::chrono::steady_clock::now();
+
+    while (true) {
+        zmq::pollitem_t item{ *ctx->dist_recv, 0, ZMQ_POLLIN, 0 };
+        try {
+            zmq::poll(&item, 1, std::chrono::milliseconds(500));
+        } catch (const zmq::error_t &) {
+            GGML_ABORT("%s: ring wait interrupted", __func__);
+        }
+
+        if (item.revents & ZMQ_POLLIN) {
+            std::vector<zmq::message_t> msgs;
+            if (!zmq::recv_multipart(*ctx->dist_recv, std::back_inserter(msgs)) || msgs.size() < 2) {
+                continue;
+            }
+            uint32_t origin = 0;
+            if (msgs[0].to_string() == "ping" && msgs[1].size() == sizeof(origin)) {
+                std::memcpy(&origin, msgs[1].data(), sizeof(origin));
+                if (origin == 0) {
+                    ctx->dist_ring_seen = true;
+                    return;
+                }
+            }
+        }
+
+        if (std::chrono::steady_clock::now() - t0 >= dist_idle_timeout(false)) {
+            GGML_ABORT("%s: the ring did not close within the startup timeout (a rank is missing)", __func__);
+        }
+    }
+}
+
 void llama_dist_init(llama_context * ctx) {
     const llama_cparams & cparams = ctx->get_cparams();
 
@@ -244,6 +279,7 @@ void llama_dist_init(llama_context * ctx) {
 
     if (rank == 0) {
         ctx->dist_ping = std::thread(dist_ping_loop, send_endp, &ctx->dist_ping_stop);
+        dist_wait_ring(ctx);
     }
 
     LLAMA_LOG_INFO("%s: rank = %u, world = %u, window = [%d, %d), ring: %s -> %u, %u <- %s\n",

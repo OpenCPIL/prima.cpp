@@ -16,6 +16,7 @@ MODEL=${MODEL:-../qwen2.5-0.5b-instruct-q4_k_m.gguf}
 PROMPT=${PROMPT:-'The capital of France is'}
 EXPECT=${EXPECT:-'The capital of France is Paris'}
 N=${N:-16}
+CTX=${CTX:-512}
 PORT=${PORT:-31000}
 TIMEOUT=${TIMEOUT:-1200}
 TAG=${TAG:-vk}
@@ -45,12 +46,12 @@ run_case() { # name flags
     local log0="/tmp/v120-lp-$TAG-$tag-r0.log" log1="/tmp/v120-lp-$TAG-$tag-r1.log"
     local out="/tmp/v120-lp-$TAG-$tag-w2.out"
 
-    "$BIN1/llama-completion" -m "$MODEL" -c 512 -b 16 -t 2 -no-cnv -w 2 --rank 1 $flags \
+    "$BIN1/llama-completion" -m "$MODEL" -c "$CTX" -b 16 -t 2 -no-cnv -w 2 --rank 1 $flags \
         --data-port "$PORT" --signal-port $((PORT+250)) </dev/null >"$log1" 2>&1 &
     local worker=$!
     sleep 5
 
-    timeout "$TIMEOUT" "$BIN0/llama-completion" -m "$MODEL" -c 512 -b 16 -t 2 -n "$N" --temp 0 -no-cnv \
+    timeout "$TIMEOUT" "$BIN0/llama-completion" -m "$MODEL" -c "$CTX" -b 16 -t 2 -n "$N" --temp 0 -no-cnv \
         -w 2 --rank 0 $flags --data-port "$PORT" --signal-port $((PORT+250)) \
         -p "$PROMPT" >"$out" 2>"$log0"
     local r=$?
@@ -78,13 +79,13 @@ run_case() { # name flags
     echo "  $name: OK ($path, master+worker [w ngl]: $(lp_block "$log0"))"
     CASE_LOG=$log0
     CASE_LOG_W=$log1
-    echo "    final: master $(grep -a "final rank 0 of 2" "$log0" | tail -1 | sed 's/.*final rank //'), worker $(grep -a "final rank 1 of 2" "$log1" | tail -1 | sed 's/.*final rank //')"
+    echo "    final: master $(grep -a "final rank 0 of " "$log0" | tail -1 | sed 's/.*final rank //'), worker $(grep -a "final rank 1 of " "$log1" | tail -1 | sed 's/.*final rank //')"
     return 0
 }
 
 run_case "vk auto" "" || true
 LOG_AUTO=${CASE_LOG:-}; LOG_WORKER_AUTO=${CASE_LOG_W:-}
-run_case "vk auto -gm 1" "-gm 1" || true
+run_case "vk auto -gm 0" "-gm 0" || true
 LOG_GM1=${CASE_LOG:-}; LOG_WORKER_GM1=${CASE_LOG_W:-}
 run_case "vk auto -ngl 4" "-ngl 4" || true
 LOG_NGL4=${CASE_LOG:-}; LOG_WORKER_NGL4=${CASE_LOG_W:-}
@@ -110,10 +111,10 @@ cap_ngl=$(final_ngl "$LOG_NGL4" 0)
 if [ -z "$default_ngl" ] || [ "$default_ngl" -eq 0 ]; then
     echo "  --gpu-mem / -ngl: not exercised (the LP kept the master at 0 GPU layers for this model)"
 else
-    if [ -n "$gm1_ngl" ] && [ "$gm1_ngl" -le "$default_ngl" ]; then
-        echo "  --gpu-mem shift: OK (default ngl $default_ngl, -gm 1 ngl $gm1_ngl)"
+    if [ -n "$gm1_ngl" ] && [ "$gm1_ngl" -lt "$default_ngl" ]; then
+        echo "  --gpu-mem shift: OK (default ngl $default_ngl, -gm 0 ngl $gm1_ngl)"
     else
-        echo "  --gpu-mem shift: FAIL (default ngl $default_ngl, -gm 1 ngl $gm1_ngl)"
+        echo "  --gpu-mem shift: FAIL (default ngl $default_ngl, -gm 0 ngl $gm1_ngl)"
         rc=1
     fi
     if [ -n "$cap_ngl" ] && [ "$cap_ngl" -le 4 ]; then
