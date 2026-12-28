@@ -18,6 +18,7 @@ set(LLAMA_CORE_SOURCES
     llama-cparams.cpp
     prima-dist.cpp
     prima-dist-model.cpp
+    prima-dist-context.cpp
     llama-grammar.cpp
     llama-graph.cpp
     llama-hparams.cpp
