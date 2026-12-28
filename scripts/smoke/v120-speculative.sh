@@ -99,6 +99,55 @@ draft_loads() { # log -> number of draft loads
     grep -a -c "loading draft model" "$1" 2>/dev/null || true
 }
 
+# distributed run that must be refused: both ranks exit on their own with the refusal message
+reject_pair() { # name lw port_offset extra-flags
+    local name=$1 lw=$2 off=$3
+    shift 3
+    local p=$((PORT + off)) hm=$((HTTP + off)) hw=$((HTTP + off + 50))
+    local wlog="$out-w$off.log" mlog="$out-m$off.log"
+
+    local extra_lw=()
+    [ -n "$lw" ] && extra_lw=(-lw "$lw")
+    timeout "$TIMEOUT" "$BIN/llama-server" -m "$MODEL" -c 512 -b 16 -t 2 -ngl 0 -np 1 --port "$hw" \
+        -w 2 --rank 1 "${extra_lw[@]}" --data-port "$p" --signal-port $((p + 100)) "$@" \
+        </dev/null >"$wlog" 2>&1 &
+    local worker=$!
+    sleep 6
+    timeout "$TIMEOUT" "$BIN/llama-server" -m "$MODEL" -c 512 -b 16 -t 4 -ngl 0 -np 1 --port "$hm" \
+        -w 2 --rank 0 "${extra_lw[@]}" --data-port "$p" --signal-port $((p + 100)) "$@" \
+        </dev/null >"$mlog" 2>&1 &
+    local master=$!
+
+    local i alive
+    for i in $(seq 1 40); do
+        alive=0
+        kill -0 $master 2>/dev/null && alive=1
+        kill -0 $worker 2>/dev/null && alive=1
+        [ $alive -eq 0 ] && break
+        sleep 3
+    done
+    if [ $alive -eq 1 ]; then
+        echo "  $name: FAIL (a rank still runs after the refusal)"
+        kill -KILL $master $worker 2>/dev/null; wait $master $worker 2>/dev/null
+        rc=1
+        return 1
+    fi
+    wait $master; local mrc=$?
+    wait $worker; local wrc=$?
+    if [ $mrc -eq 0 ] || [ $wrc -eq 0 ]; then
+        echo "  $name: FAIL (a rank exited with 0)"
+        rc=1
+        return 1
+    fi
+    if grep -a -q "needs partial KV rollback" "$mlog" && grep -a -q "needs partial KV rollback" "$wlog"; then
+        echo "  $name: refused on both ranks: OK"
+    else
+        echo "  $name: FAIL (no refusal message on both ranks)"
+        tail -2 "$mlog" | cut -c1-160
+        rc=1
+    fi
+}
+
 check() { # name answer reference
     if [ "$2" = "$3" ]; then
         echo "  $1: OK"
@@ -165,6 +214,30 @@ need_drafted "world2 + draft --prefetch" $((HTTP + 40))
 run_pair "world2 + draft auto" "" 50 $SPEC || true
 check "world2 + draft auto" "$RESULT" "$REF"
 need_drafted "world2 + draft auto" $((HTTP + 50))
+
+# hybrid target (qwen35, checkpoint rollback): world 1 may speculate, world > 1 must be refused
+DENSE_MODEL=$MODEL
+H_MODEL=${H_MODEL:-../Qwen3.5-2B-Q4_K_M.gguf}
+H_DRAFT=${H_DRAFT:-../Qwen3.5-0.8B-Q4_0.gguf}
+H_LW=${H_LW:-12,12}
+HSPEC="-md $H_DRAFT --spec-draft-n-max 4 --spec-type draft-simple"
+MODEL=$H_MODEL
+
+run_single "hybrid world1 target-only" $((HTTP + 70)) || true
+HREF=$RESULT
+echo "  hybrid reference (world1 target-only): $HREF"
+[ -n "$HREF" ] && [ "$HREF" != "ERR" ] || { echo "  hybrid: FAIL (no reference answer)"; rc=1; }
+
+run_single "hybrid world1 + draft" $((HTTP + 71)) $HSPEC || true
+echo "  info: hybrid world1 + draft: $RESULT"
+need_drafted "hybrid world1 + draft" $((HTTP + 71))
+
+run_pair "hybrid world2 target-only" "$H_LW" 80 || true
+check "hybrid world2 target-only == reference" "$RESULT" "$HREF"
+
+reject_pair "hybrid world2 + draft" "$H_LW" 90 $HSPEC || true
+
+MODEL=$DENSE_MODEL
 
 [ $rc -eq 0 ] && echo "v120-speculative: OK" || echo "v120-speculative: FAIL"
 exit $rc

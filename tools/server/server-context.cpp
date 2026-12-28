@@ -1533,6 +1533,16 @@ private:
             SRV_TRC("%s", "speculative decoding will use checkpoints\n");
         }
 
+        // rollback by seq_rm is replicated over the ring, checkpoint restore writes the master memory only
+        const bool spec_requested = params.speculative.has_dft() ||
+            std::any_of(params.speculative.types.begin(), params.speculative.types.end(),
+                        [](common_speculative_type t) { return t != COMMON_SPECULATIVE_TYPE_NONE; });
+        if (params_base.n_world > 1 && spec_requested && ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_PART) {
+            SRV_ERR("%s", "distributed speculative decoding needs partial KV rollback (seq_rm), "
+                          "this target does not support it - run world 1 or disable speculative decoding\n");
+            return false;
+        }
+
         // setup slots
         SRV_INF("initializing, n_slots = %d, n_ctx_slot = %d, kv_unified = '%s'\n",
                 params_base.n_parallel, n_ctx_slot(), params_base.kv_unified ? "true" : "false");

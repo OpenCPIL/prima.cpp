@@ -457,3 +457,50 @@ Regression on HEAD (after the arg and Makefile changes; `build`, `build-vk`,
 `build-nohighs`, `build-srv1` rebuilt; srv1 md5 checked): `v120-args`,
 `v120-lp` (HiGHS and no-HiGHS), `v120-world2-local`, `v120-topo-cross`,
 `v120-world2-cross-auto` all OK.
+
+## 15. Stage 8 (F10): speculative decoding
+
+The draft model lives on the master, whole, outside the ring. A worker rank drops
+its speculative block at load time, so it never loads the draft model. Before the
+fix a worker loaded the draft with the target's `n_world` and layer window and
+failed on the ring port. The draft parameters are reset to a single local model
+(`common_base_params_to_speculative`).
+
+Rollback decides what can run in world > 1. A target with partial KV rollback
+(`seq_rm`, the PART type) rolls back through `llama_memory_seq_rm`, which the
+ring replicates (`OP_SEQ_RM`). A target with checkpoint rollback (FULL or RS, the
+hybrid models such as qwen35) restores a saved state straight into the master
+memory, which the workers never see: the worker then reports
+`X = 9 > Y = 5` for M-RoPE positions. master `288df6a` has no checkpoint rollback
+in its server at all, so this path is an extra of v1.2.0 and is not ported. The
+server now refuses speculative decoding in world > 1 for such targets, on both
+ranks, before the ring starts serving (`distributed speculative decoding needs
+partial KV rollback`). World 1 keeps the checkpoint path unchanged.
+
+Greedy speculative output is not bit-exact with target-only decoding even on one
+machine: the verify batch and a token-by-token decode give slightly different
+logits, and near-equal candidates flip. This is the cross-version noise floor.
+The reference for distributed speculative runs is therefore world 1 with the same
+draft, not target-only.
+
+Tier `v120-speculative.sh`:
+- dense (Qwen3-0.6B as its own draft, same vocab): world 1 + draft is the
+  reference; world 2 + draft matches it; the worker loads no draft; the draft
+  proposes tokens in every case (`-k 2`, `--prefetch`, auto schedule). Speculation
+  is off unless `--spec-type draft-simple` is set, so each draft case checks
+  `draft_n > 0`.
+- hybrid (Qwen3.5-2B with Qwen3.5-0.8B, `-lw 12,12`): world 1 + draft speculates;
+  world 2 without draft equals world 1 target-only; world 2 with draft is refused
+  on both ranks.
+
+`v120-speculative-reject.sh` covers the rollback with real rejections: target
+Qwen3-4B-Instruct-2507 (UD-Q4_K_XL, read in place from `/mnt/SLAVE/GGUF`, 36
+layers, `-lw 18,18`), draft Qwen3-0.6B, a 16-token greedy continuation of
+"Once upon a time in a small village, there lived". World 1 + draft drafts 18
+tokens and accepts 9, so 9 are rolled back. World 2 + draft gives the same answer
+and the same counts (18 drafted, 9 accepted), and the worker never loads the
+draft. A short prompt ("The capital of France is") gave 5 of 5 accepted, which is
+why the tier uses the longer prompt: it exercises the rollback.
+
+Not covered: the hybrid rollback (checkpoint) in world > 1 is refused by design,
+see above; there is no distributed hybrid speculative path to test.
