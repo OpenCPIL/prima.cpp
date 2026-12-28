@@ -134,18 +134,21 @@ static llm_attn_mask build_attn_inp_attn_mask(
 // impl
 
 void llm_graph_input_embd::set_input(const llama_ubatch * ubatch) {
+    // prima: fork hook (see src/prima-*.cpp)
     if (ubatch->token && tokens && tokens->buffer) {
         const int64_t n_tokens = ubatch->n_tokens;
 
         ggml_backend_tensor_set(tokens, ubatch->token, 0, n_tokens*ggml_element_size(tokens));
     }
 
+    // prima: embedding-row input (ring stage rows)
     if (ubatch->embd_row && embd_rows && embd_rows->buffer) {
         const int64_t n_tokens = ubatch->n_tokens;
 
         ggml_backend_tensor_set(embd_rows, ubatch->embd_row, 0, n_tokens*ggml_element_size(embd_rows));
     }
 
+    // prima: fork hook (see src/prima-*.cpp)
     if (ubatch->embd && embd && embd->buffer && !ubatch->is_mixed()) {
         GGML_ASSERT(n_embd == embd->ne[0]);
 
@@ -268,6 +271,7 @@ bool llm_graph_input_batch_idxs::can_reuse(const llm_graph_params & params) {
 }
 
 void llm_graph_input_pos::set_input(const llama_ubatch * ubatch) {
+    // prima: fork hook (see src/prima-*.cpp)
     // pos can be unbacked when a windowed graph never runs rope (e.g. a
     // recurrent-only layer window of a hybrid model)
     if (ubatch->pos && pos && pos->buffer) {
@@ -1319,6 +1323,7 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
 }
 
 void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
+    // prima: fork hook (see src/prima-*.cpp)
     // a context built for a window of layers may not use one half of the hybrid
     // memory; its inputs are then not wired into the graph and stay unbacked
     // (same guard style as llm_graph_input_attn_kv::set_input)
@@ -1330,12 +1335,14 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
     }
 
     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
+    // prima: fork hook (see src/prima-*.cpp)
     if (inp_attn->self_attn_mask.raw && inp_attn->self_attn_mask.raw->buffer) {
         mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
     }
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
+    // prima: fork hook (see src/prima-*.cpp)
     if (inp_rs->s_copy && inp_rs->s_copy->buffer) {
         int32_t * data = (int32_t *) inp_rs->s_copy->data;
 
@@ -1345,6 +1352,7 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
         }
     }
 
+    // prima: fork hook (see src/prima-*.cpp)
     if (inp_rs->rep_n == nullptr || inp_rs->rep_n->buffer) {
         inp_rs->set_input_rep(mctx->get_recr(), ubatch);
     }
@@ -1707,6 +1715,7 @@ void llm_graph_result::set_outputs(const llm_graph_params & params) {
     {
         const auto & embeddings_layer_inp = params.cparams.embeddings_layer_inp;
         for (size_t il = 0; il < embeddings_layer_inp.size() && !params.cparams.embeddings_layer_inp_dev; ++il) {
+            // prima: boundary hidden state output for the ring
             // with cyclic ring windows the enabled set spans all stages of the rank, while a
             //   single graph only contains the boundary it stops at - absent tensors are skipped
             if (embeddings_layer_inp[il] && t_layer_inp[il] != nullptr) {
@@ -2864,6 +2873,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 }
 
 // input embeddings with optional lora
+// prima: fork hook (see src/prima-*.cpp)
 ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float tok_scale, ggml_tensor ** out_raw_embd) const {
     const int64_t n_embd_inp = hparams.n_embd_inp();
     const int64_t n_embd     = hparams.n_embd;
@@ -2908,6 +2918,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // we use ggml_build_forward_order to make the GET_ROWS ops stick at the beginning of the compute graph
     // this way the embeddings remain in the host buffer, and the GET_ROWS run before any other computations
     {
+        // prima: tensor loading: this rank materializes only its own tensors
         // a distributed rank that does not own layer 0 has no token_embd table loaded (see
         //   llama_model_base::dist_tensor_owned): rows always arrive as raw embeddings. build a
         //   single-path graph instead of a select whose dead branches would alias inp->embd - a
@@ -2950,6 +2961,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
 
         embd1 = inp->embd;
 
+        // prima: fork hook (see src/prima-*.cpp)
         if (out_raw_embd) {
             *out_raw_embd = embd1;
         }
@@ -2964,6 +2976,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // TODO: when lora is active, this is likely going to cause issues similar to https://github.com/ggml-org/llama.cpp/pull/30160
     //       need to add lora tests and refactor the logic to make the lora GET_ROWS go at the front of the graph
     auto build_tok = [&](ggml_tensor * cur, ggml_tensor * ids) {
+        // prima: distributed rank config
         if (tok_embd == nullptr) {
             return cur; // no embedding table on this rank, the placeholder is the value itself
         }

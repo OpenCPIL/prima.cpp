@@ -1036,6 +1036,7 @@ struct llama_model {
     const float * tensor_split() const;
 
     uint32_t n_gpu_layers() const;
+    // prima: model params re-applied for the staged load
     void set_model_params(const llama_model_params & params_new);
     void set_n_gpu_layers(uint32_t value);
     llama_split_mode split_mode() const;
@@ -1126,6 +1127,7 @@ struct llama_model_base : public llama_model {
 
     explicit llama_model_base(const llama_model_params & params);
 
+    // prima: tensor loading: this rank materializes only its own tensors
     // distributed windowed loading (llama_model_params n_world/rank/n_layer_window):
     //   tensors of layers not owned by this rank are not created, not allocated and not read
     void dist_setup(llama_model_loader & ml);

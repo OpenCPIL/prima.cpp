@@ -1252,6 +1252,7 @@ private:
         params_base.n_outputs_max = output_limits.total;
         params_base.n_outputs_max_per_seq = output_limits.per_seq;
 
+        // prima: distributed config (world size, rank)
         // a worker rank only serves its layers: the draft model and speculative state belong to the master
         const bool dist_worker = params_base.n_world > 1 && params_base.rank != 0;
         if (dist_worker) {
@@ -1259,6 +1260,7 @@ private:
         }
 
         const bool has_mmproj = !params.mmproj.path.empty();
+        // prima: fork hook (see src/prima-*.cpp)
         const bool has_draft = params_base.speculative.has_dft();
         const bool spec_mtp = std::find(params_base.speculative.types.begin(),
                                         params_base.speculative.types.end(),
@@ -1533,6 +1535,7 @@ private:
             SRV_TRC("%s", "speculative decoding will use checkpoints\n");
         }
 
+        // prima: distributed config (world size, rank)
         // rollback by seq_rm is replicated over the ring, checkpoint restore writes the master memory only
         const bool spec_requested = params.speculative.has_dft() ||
             std::any_of(params.speculative.types.begin(), params.speculative.types.end(),
@@ -1660,6 +1663,7 @@ private:
             params_base.cache_idle_slots = false;
         }
 
+        // prima: distributed config (world size, rank)
         // distributed mode (world > 1): the slot prompt cache and the context checkpoints
         // serialize llama_state_seq blobs of this rank's memory slice only; restoring them
         // on the master would desync the ring (worker ranks hold different layers). keep the

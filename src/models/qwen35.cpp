@@ -161,6 +161,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    // prima: ring transport
     // layer-window: build only layers [window_lo, window_hi); hi < 0 means n_layer.
     int32_t win_lo, win_hi;
     llama_dist_window_bounds(cparams, (int32_t) n_layer, win_lo, win_hi);
@@ -171,6 +172,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
 
     auto * inp = build_inp_mem_hybrid();
 
+    // prima: layer window [window_lo, window_hi)
     ggml_tensor * inp_pos = build_inp_pos();
 
     // prefix windows never reach the last layer; with n_outputs == 0 the
@@ -178,6 +180,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
     ggml_tensor * inp_out_ids = win_hi < (int32_t) n_layer ? nullptr : build_inp_out_ids();
 
     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
+    // prima: layer window [window_lo, window_hi)
     for (int il = win_lo; il < win_hi; ++il) {
         res->t_layer_inp[il] = inpL;
 
@@ -233,6 +236,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
     }
     cur = inpL;
 
+    // prima: layer window [window_lo, window_hi)
     if (win_hi < (int32_t) n_layer) {
         // layer-window: prefix context - expose the boundary hidden state
         // (input of layer win_hi) and stop; expand it so the sched keeps it

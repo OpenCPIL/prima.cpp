@@ -80,6 +80,7 @@ std::unique_ptr<llm_graph_context> llama_model_gemma3::build_arch_graph(const ll
 
 template <bool iswa>
 llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_graph_context(params) {
+    // prima: layer window [window_lo, window_hi)
     // layer-window: build only layers [win_lo, win_hi); the hidden state is exchanged at the boundaries
     const int win_lo = cparams.window_lo;
     const int win_hi = cparams.window_hi > 0 ? std::min(cparams.window_hi, (int) n_layer) : (int) n_layer;
@@ -109,6 +110,7 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
         inp_attn = build_attn_inp_kv();
     }
 
+    // prima: layer window [window_lo, window_hi)
     ggml_tensor * inp_out_ids = is_prefix ? nullptr : build_inp_out_ids();
 
     for (int il = win_lo; il < win_hi; ++il) {
@@ -186,6 +188,7 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
         inpL = cur;
     }
 
+    // prima: layer window [window_lo, window_hi)
     // layer-window: the prefix stage stops at the window boundary, exporting the hidden state to t_layer_inp
     if (is_prefix) {
         res->t_layer_inp[win_hi] = inpL;

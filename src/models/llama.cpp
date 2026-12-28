@@ -121,11 +121,13 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
 
     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f/sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
 
+    // prima: layer window [window_lo, window_hi)
     // layer-window: build only layers [win_lo, win_hi); hi < 0 means n_layer. the embedding
     // variant (llama-embed) has no per-layer KV to shard, keep it whole
     const int32_t win_lo = embed ? 0 : cparams.window_lo;
     const int32_t win_hi = embed ? (int32_t) n_layer : (cparams.window_hi < 0 ? (int32_t) n_layer : cparams.window_hi);
 
+    // prima: layer window [window_lo, window_hi)
     GGML_ASSERT(win_lo >= 0 && win_lo < win_hi && win_hi <= (int32_t) n_layer);
 
     // prefix windows never reach the last layer; with n_outputs == 0 the out-ids
@@ -221,6 +223,7 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
     }
     cur = inpL;
 
+    // prima: layer window [window_lo, window_hi)
     if (!embed && win_hi < (int32_t) n_layer) {
         // prefix window: expose the boundary hidden state (input of layer win_hi) and stop;
         // expand it so the scheduler keeps the tensor for host extraction

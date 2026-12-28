@@ -1671,6 +1671,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.n_ubatch = value;
         }
     ).set_env("LLAMA_ARG_UBATCH"));
+    // prima: output head placement (keep_out_in_*)
     add_opt(common_arg(
         {"-w", "--world", "--world-size"}, "N",
         string_format("number of ranks for distributed inference (default: %d)", params.n_world),
@@ -2924,6 +2925,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_N_CPU_FFN"));
     add_opt(common_arg(
         {"-ngl", "--gpu-layers", "--n-gpu-layers"}, "N",
+        // prima: GPU layers per ring rank
         string_format("max. number of layers to store in VRAM, either an exact number, 'auto', or 'all' (default: %d)", params.n_gpu_layers),
         [](common_params & params, const std::string & value) {
             if (value == "auto") {

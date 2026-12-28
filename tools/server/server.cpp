@@ -886,6 +886,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
         return 1;
     }
 
+    // prima: fork public API
     if (params.n_world > 1 && params.rank != 0) {
         // distributed worker rank: serve the layer ring instead of accepting requests.
         // llama_process returns when the master stops the ring, the socket disconnects,

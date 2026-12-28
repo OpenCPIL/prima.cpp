@@ -168,6 +168,7 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
     /*.n_tokens_per_seq =*/ 1,
 };
 
+// prima: dist registry: memory -> master context, KV ops go to the ring
 //
 // distributed inference (world > 1): the master context registers its memory here so that
 // the llama_memory_* entry points can queue KV ops for broadcast to the ring (see decode_dist)
@@ -259,6 +260,7 @@ llama_context::llama_context(
     cparams.rope_scaling_type = params.rope_scaling_type;
     cparams.pooling_type      = params.pooling_type;
 
+    // prima: per-stage scheduler and graph (ring)
     // layer-window: set before create_memory so the memories can filter layers
     cparams.window_lo = params.window_lo;
     cparams.window_hi = params.window_hi;
@@ -791,6 +793,7 @@ llama_context::llama_context(
         ctx_parent->ctx_children.push_back(this);
     }
 
+    // prima: dist registry: memory -> master context, KV ops go to the ring
     if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT) {
         llama_dist_init(this);
 
@@ -806,6 +809,7 @@ llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
 
+    // prima: dist registry: memory -> master context, KV ops go to the ring
     if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT) {
         if (cparams.rank == 0) {
             std::lock_guard<std::mutex> guard(llama_dist_registry_mutex());
@@ -2165,6 +2169,7 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
+// prima: fork hook (see src/prima-*.cpp)
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret, bool apply_mem) {
     if (mctx && apply_mem && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
@@ -2509,6 +2514,7 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
 
+    // prima: decode routed to the ring
     if (cparams.n_world > 1 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !dist_local) {
         return decode_dist(batch_inp);
     }
@@ -2761,6 +2767,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         ggml_status status;
 
+        // prima: cyclic ring walk over the rank stage blocks
         const llm_graph_result * res;
 
         if (dist_msg_cur != nullptr && cparams.n_world > 1 && cparams.n_cycles > 1) {
@@ -2819,6 +2826,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         // extract logits
         if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
+            // prima: stage scheduler lookup (ring)
             ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched_cur(), t_logits);
             GGML_ASSERT(backend_res != nullptr);
             GGML_ASSERT(logits.data != nullptr);
@@ -2836,6 +2844,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (embd.data && t_embd_span) {
             output_embd_spans(ubatch, t_embd_span);
         } else if (embd.data && t_embd && n_outputs > 0) {
+            // prima: stage scheduler lookup (ring)
             ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched_cur(), t_embd);
             GGML_ASSERT(backend_embd != nullptr);
 
@@ -2906,6 +2915,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
             // the device buffer replaces the host extraction, see build_h_nextn_dev()
             if (embd_nextn.data && t_h_nextn && n_rows > 0 && cparams.pooling_type == LLAMA_POOLING_TYPE_NONE && !write_h_nextn) {
+                // prima: stage scheduler lookup (ring)
                 ggml_backend_t backend_h = ggml_backend_sched_get_tensor_backend(sched_cur(), t_h_nextn);
                 GGML_ASSERT(backend_h != nullptr);
 
@@ -2929,6 +2939,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const auto stride = n_vocab;
 
             // async copy the sampling data from the backend to the host
+            // prima: stage scheduler lookup (ring)
             copy_tensor_async_rows(res->t_sampled,        sampling.sampled,    1,      n_outputs_prev, sched_cur());
             copy_tensor_async_rows(res->t_sampled_logits, sampling.logits,     stride, n_outputs_prev, sched_cur(), &sampling.logits_count);
             copy_tensor_async_rows(res->t_sampled_probs,  sampling.probs,      stride, n_outputs_prev, sched_cur(), &sampling.probs_count);
@@ -2939,6 +2950,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_tokens_prev  += ubatch.n_tokens;
     } while (mctx->next());
 
+    // prima: stage scheduler lookup (ring)
     // the last ring stage's scheduler stays active through the extraction block above
     sched_stage_active = nullptr;
 
@@ -3202,6 +3214,7 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
         }
         ggml_tensor * t = res->get_layer_inp((int) il);
         if (!t) {
+            // prima: fork hook (see src/prima-*.cpp)
             // cyclic ring windows: this graph is a stage that does not reach layer il
             continue;
         }
@@ -3216,6 +3229,7 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
         const size_t dst_offset = token_offset * row_floats;
         GGML_ASSERT(dst_offset + nfloats <= embd_layer_inp[il].size);
 
+        // prima: stage scheduler lookup (ring)
         ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched_cur(), t);
         GGML_ASSERT(backend != nullptr);
         // Tensor-split backends require a zero source offset.
@@ -3492,6 +3506,7 @@ llm_graph_params llama_context::graph_params(
         /*.cparams     =*/ cparams,
         /*.ubatch      =*/ ubatch,
         /*.gtype       =*/ gtype,
+        // prima: stage scheduler lookup (ring)
         /*.sched       =*/ sched_cur(),
         /*.backend_cpu =*/ backend_cpu,
         /*.cvec        =*/ cvec.get(),
@@ -3532,6 +3547,7 @@ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph 
 
 ggml_status llama_context::graph_compute(
             ggml_cgraph * gf,
+                   // prima: synchronous submit for ring stages
                    bool   batched,
                    bool   sync_submit) {
     int n_threads        = batched ? cparams.n_threads_batch : cparams.n_threads;
@@ -3555,6 +3571,7 @@ ggml_status llama_context::graph_compute(
 
     copy_experts.reset();
 
+    // prima: synchronous submit for ring stages
     auto status = sync_submit
         ? ggml_backend_sched_graph_compute(sched_cur(), gf)
         : ggml_backend_sched_graph_compute_async(sched_cur(), gf);
@@ -3563,6 +3580,7 @@ ggml_status llama_context::graph_compute(
     }
 
     // stop polling while the other backends wrap up
+    // prima: stage scheduler lookup (ring)
     if (tp != nullptr && pause_fn != nullptr && ggml_backend_sched_get_n_splits(sched_cur()) > 1) {
         pause_fn(tp);
     }
@@ -3592,6 +3610,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
     }
 
     // with n_copies > 1, the scheduler shares one device copy across splits, so later passes would miss experts
+    // prima: stage scheduler lookup (ring)
     if (ggml_backend_sched_get_n_copies(lctx->sched_cur()) > 1) {
         return false;
     }
@@ -3683,6 +3702,7 @@ llm_graph_cb llama_context::graph_get_cb() const {
                 for (const auto & backend : backends) {
                     if (ggml_backend_get_device(backend.get()) == dev_layer) {
                         if (ggml_backend_supports_op(backend.get(), cur)) {
+                            // prima: stage scheduler lookup (ring)
                             ggml_backend_sched_set_tensor_backend(sched_cur(), cur, backend.get());
                         }
                     }
@@ -4884,6 +4904,7 @@ llama_context_params llama_context_default_params() {
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
+        // prima: output head placement (keep_out_in_*)
         /*.window_lo                   =*/ 0,
         /*.window_hi                   =*/ -1,
         /*.n_world                     =*/ 1,
@@ -5344,6 +5365,7 @@ void llama_memory_clear(llama_memory_t mem, bool data) {
 
     mem->clear(data);
 
+    // prima: dist registry lookup for KV ops
     if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_CLEAR;
@@ -5360,6 +5382,7 @@ bool llama_memory_seq_rm(
         return true;
     }
 
+    // prima: dist registry lookup for KV ops
     const bool res = mem->seq_rm(seq_id, p0, p1);
 
     if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
@@ -5386,6 +5409,7 @@ void llama_memory_seq_cp(
 
     mem->seq_cp(seq_id_src, seq_id_dst, p0, p1);
 
+    // prima: dist registry lookup for KV ops
     if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_CP;
@@ -5406,6 +5430,7 @@ void llama_memory_seq_keep(
 
     mem->seq_keep(seq_id);
 
+    // prima: dist registry lookup for KV ops
     if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_KEEP;
@@ -5426,6 +5451,7 @@ void llama_memory_seq_add(
 
     mem->seq_add(seq_id, p0, p1, delta);
 
+    // prima: dist registry lookup for KV ops
     if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_ADD;
@@ -5449,6 +5475,7 @@ void llama_memory_seq_div(
 
     mem->seq_div(seq_id, p0, p1, d);
 
+    // prima: dist registry lookup for KV ops
     if (llama_context * mctx = llama_dist_master(mem); mctx != nullptr && !mctx->dist_local) {
         llama_dist_msg::op op;
         op.type = llama_dist_msg::OP_SEQ_DIV;
@@ -5592,6 +5619,7 @@ int llama_context::decode(const llama_batch & batch_inp) {
     return decode(*compat.batch_ext);
 }
 
+// prima: fork hook (see src/prima-*.cpp)
 //
 // distributed inference (world > 1) over layer windows - see src/prima-dist.h
 //

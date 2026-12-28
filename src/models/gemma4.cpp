@@ -184,6 +184,7 @@ public:
 llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         llm_graph_context(params),
         n_embd_per_layer(model.hparams.n_embd_per_layer) {
+    // prima: layer window [window_lo, window_hi)
     // layer-window: build only layers [win_lo, win_hi); the hidden state is exchanged at the boundaries
     const int win_lo = cparams.window_lo;
     const int win_hi = cparams.window_hi > 0 ? std::min(cparams.window_hi, (int) n_layer) : (int) n_layer;
@@ -204,6 +205,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     }
 
     // important: do not normalize weights for raw embeddings input (i.e. encoded image emdeddings)
+    // prima: fork hook (see src/prima-*.cpp)
     ggml_tensor * inp_embd_raw = nullptr;
     inpL = build_inp_embd(model.tok_embd, sqrtf(n_embd), &inp_embd_raw);
     cb(inpL, "inp_scaled", -1);
@@ -227,6 +229,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         inp_per_layer = project_per_layer_inputs(inpL, inp_per_layer);
     }
 
+    // prima: layer window [window_lo, window_hi)
     // layer-window: for a suffix window, the hidden state entering the layers comes from the previous
     //   stage (batch.embd), while the PLE above was built from the token ids (batch.token)
     if (win_lo > 0) {
@@ -238,6 +241,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         cparams.embeddings_nextn && !cparams.embeddings_nextn_masked;
 
     // KV-shared layers do not write to the KV cache, so prune non-output token rows before the first KV-shared layer
+    // prima: layer window [window_lo, window_hi)
     // layer-window: row pruning is incompatible with exchanging hidden states at the window boundary
     bool prune_shared = !needs_unmasked_nextn && !win_active &&
                         hparams.n_layer_kv_from_start > 0 && hparams.n_layer_kv_from_start < n_layer &&
@@ -250,8 +254,10 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
     ggml_tensor * inp_prune_ids = nullptr;
     ggml_tensor * inp_prune_keep = nullptr;
+    // prima: fork hook (see src/prima-*.cpp)
     ggml_tensor * inp_out_ids = (prune_shared || is_prefix) ? nullptr : build_inp_out_ids();
 
+    // prima: layer window [window_lo, window_hi)
     for (int il = win_lo; il < win_hi; ++il) {
         if (prune_shared && il == (int) hparams.n_layer_kv_from_start) {
             ggml_tensor * full     = inp_attn->self_attn_mask.raw;
@@ -491,6 +497,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         // input for next layer
         inpL = cur;
     }
+    // prima: layer window [window_lo, window_hi)
     // layer-window: prefix stage stops at the window boundary, exporting the hidden state to t_layer_inp
     if (is_prefix) {
         res->t_layer_inp[win_hi] = inpL;

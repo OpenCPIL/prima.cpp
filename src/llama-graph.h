@@ -997,6 +997,7 @@ struct llm_graph_params {
             return false;
         }
 
+        // prima: layer window [window_lo, window_hi)
         // layer-window / cyclic ring: the graph nodes depend on the active window, a different
         //   stage of the ring must never reuse the previous graph
         if (cparams.window_lo != other.cparams.window_lo || cparams.window_hi != other.cparams.window_hi) {
@@ -1353,6 +1354,7 @@ struct llm_graph_context {
     //
 
     // tok_scale: applied to token rows only
+    // prima: layer window [window_lo, window_hi)
     // out_raw_embd (optional): the raw input-embedding tensor (batch.embd path) without token scaling -
     //   for models with a token-derived auxiliary input path (e.g. gemma4 PLE) running a layer-window
     //   graph, where the hidden state entering the window comes from the previous stage, while the

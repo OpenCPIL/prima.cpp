@@ -342,6 +342,7 @@ extern "C" {
         enum llama_split_mode split_mode; // how to split the model across multiple GPUs
         enum llama_load_mode  load_mode;  // how to load the model
 
+        // prima: distributed config (world size, rank)
         // distributed inference (world > 1): load only the tensors of the layers owned by this
         // rank - the window is derived from n_layer_window exactly as in llama_context_params
         // (see the note there) and the two copies must match. token_embd loads on the rank owning
@@ -378,6 +379,7 @@ extern "C" {
         bool no_host;         // bypass host buffer allowing extra buffers to be used
         bool no_alloc;        // only load metadata and simulate memory allocations
         bool load_mtp;        // whether to load MTP layers
+        // prima: output head placement (keep_out_in_*)
         bool keep_out_in_metal; // keep the output head weights in metal memory (upstream prima.cpp)
         bool keep_out_in_cuda;  // run the output head on CUDA (upstream prima.cpp)
     };
@@ -452,6 +454,7 @@ extern "C" {
         // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
         struct llama_context * ctx_other;
 
+        // prima: output head placement (keep_out_in_*)
         // layer-window: the context builds and owns only layers [window_lo, window_hi)
         // window_hi < 0 means n_layer. the KV and recurrent memories allocate only
         // the owned layers. windows of multiple contexts must cover [0, n_layer)

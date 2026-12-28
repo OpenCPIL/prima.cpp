@@ -56,6 +56,7 @@ std::unique_ptr<llm_graph_context> llama_model_qwen3::build_arch_graph(const llm
 
 llama_model_qwen3::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
     ggml_tensor * cur = build_backbone();
+    // prima: fork hook (see src/prima-*.cpp)
     if (!cur) {
         return; // prefix window: the backbone stopped at the boundary, no logits here
     }
@@ -76,6 +77,7 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    // prima: ring transport
     // layer-window: build only layers [win_lo, win_hi); hi < 0 means n_layer
     int32_t win_lo, win_hi;
     llama_dist_window_bounds(cparams, (int32_t) n_layer, win_lo, win_hi);
@@ -87,10 +89,12 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
 
     auto * inp_attn = build_attn_inp_kv();
 
+    // prima: layer window [window_lo, window_hi)
     // prefix windows never reach the last layer; with n_outputs == 0 the out-ids
     // input tensor would be unbacked
     ggml_tensor * inp_out_ids = win_hi < (int32_t) n_layer ? nullptr : build_inp_out_ids();
 
+    // prima: layer window [window_lo, window_hi)
     for (int il = win_lo; il < win_hi; ++il) {
         res->t_layer_inp[il] = inpL;
 
@@ -157,6 +161,7 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
     }
     cur = inpL;
 
+    // prima: layer window [window_lo, window_hi)
     if (win_hi < (int32_t) n_layer) {
         // prefix window: expose the boundary hidden state (input of layer win_hi) and stop;
         // expand it so the scheduler keeps the tensor for host extraction

@@ -59,6 +59,7 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    // prima: boundary hidden state output for the ring
     // layer-window: build only layers [window_lo, window_hi); hi < 0 means n_layer.
     // A context with hi < n_layer outputs the layer-input hidden state at hi
     // (via res->t_layer_inp and cparams.embeddings_layer_inp) instead of logits.
@@ -72,6 +73,7 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
 
     auto * inp_attn = build_attn_inp_kv();
 
+    // prima: layer window [window_lo, window_hi)
     // prefix windows do not reach the last layer, so the out-ids crop is unused;
     // creating it with n_outputs == 0 would yield an unbacked input tensor
     ggml_tensor * inp_out_ids = win_hi < (int32_t) n_layer ? nullptr : build_inp_out_ids();
@@ -135,6 +137,7 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
     }
     cur = inpL;
 
+    // prima: layer window [window_lo, window_hi)
     if (win_hi < (int32_t) n_layer) {
         // layer-window: this context owns a prefix window - expose the hidden
         // state at the window boundary (input of layer win_hi) and stop.

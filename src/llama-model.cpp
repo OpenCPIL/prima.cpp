@@ -1876,6 +1876,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     this->ml = &ml; // to be used by create_tensor() and load_arch_tensors()
 
+    // prima: distributed windowed tensor loading
     dist_setup(ml); // distributed windowed tensor loading
 
     if (ml.use_mmap && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
@@ -1958,6 +1959,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
     const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
 
+    // prima: GPU layers per ring rank
     // distributed: n_gpu_layers counts this rank's layers at the head of every cycle block
     const int32_t trunk_n   = (int32_t) hparams.n_layer();
     const int     n_gpu_eff = n_gpu_layers < 0 ? INT_MAX : n_gpu_layers;
@@ -1965,6 +1967,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
         const bool is_swa = il < n_layer_all && hparams.is_swa(il);
 
+        // prima: distributed layer assignment during tensor load
         if (dist_active && !devices.empty()) {
             bool gpu;
             if (il < trunk_n) {
@@ -2042,6 +2045,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         post_arch_tensors(ml);
     }
 
+    // prima: partial tensor load on a ring rank
     ml.done_getting_tensors(/* partial = */ dist_active);
 
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
@@ -2567,6 +2571,7 @@ void llama_model_base::load_tensors_hadamard() {
 }
 
 ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+    // prima: tensor loading: this rank materializes only its own tensors
     if (!dist_tensor_owned(tn, flags)) {
         return nullptr;
     }
@@ -2665,6 +2670,7 @@ uint32_t llama_model::n_gpu_layers() const {
     return params.n_gpu_layers >= 0 ? params.n_gpu_layers : hparams.n_layer_all + 1;
 }
 
+// prima: model params re-applied for the staged load
 void llama_model::set_model_params(const llama_model_params & params_new) {
     params = params_new;
     if (params.tensor_split != nullptr && params.tensor_split != pimpl->tensor_split_owned.data()) {
@@ -3555,6 +3561,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         }
                     }
 
+                    // prima: cyclic ring cycles
                     // layer-window: the context owns only the cyclic stage blocks (world > 1)
                     //   or the [window_lo, window_hi) range; restrict both memories accordingly
                     const bool win_active =
@@ -3663,6 +3670,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         }
                     }
 
+                    // prima: cyclic ring cycles
                     // layer-window: allocate KV only for the layers this context owns
                     //   (cyclic stage blocks in distributed mode, a plain range otherwise)
                     if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !mtp_on_hybrid_qwen && !mtp_on_hybrid_nemotron &&
@@ -3790,9 +3798,11 @@ llama_model_params llama_model_default_params() {
     llama_model_params result = {
         /*.devices                     =*/ nullptr,
         /*.tensor_buft_overrides       =*/ nullptr,
+        // prima: GPU layers per ring rank
         /*.n_gpu_layers                =*/ 0,
         /*.split_mode                  =*/ LLAMA_SPLIT_MODE_LAYER,
         /*.load_mode                   =*/ LLAMA_LOAD_MODE_AUTO,
+        // prima: distributed config (world size, rank)
         /*.n_world                     =*/ 1,
         /*.rank                        =*/ 0,
         /*.n_layer_window              =*/ { 0 },
@@ -3808,11 +3818,13 @@ llama_model_params llama_model_default_params() {
         /*.no_host                     =*/ false,
         /*.no_alloc                    =*/ false,
         /*.load_mtp                    =*/ false,
+        // prima: output head placement (keep_out_in_*)
         /*.keep_out_in_metal           =*/ true,
         /*.keep_out_in_cuda            =*/ false,
     };
 
 #ifdef GGML_USE_METAL
+    // prima: GPU layers per ring rank
     // note: we usually have plenty of VRAM, so by default offload all layers to the GPU
     result.n_gpu_layers = 999;
 #endif

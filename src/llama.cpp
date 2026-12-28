@@ -313,14 +313,17 @@ static bool llama_prepare_model_devices(const llama_model_params & params, llama
     return true;
 }
 
+// prima: staged load entry (metadata, then tensors)
 // Returns status 0 on success, -1 on error, and -2 on cancellation via llama_progress_callback
 llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set_tensor_data_t set_tensor_data, void * set_tensor_data_ud,
         const std::string & fname, std::vector<std::string> & splits, FILE * file, llama_model_params & params, bool load_tensors_now) {
     llama_load_stage res;
     try {
+        // prima: loader ownership for the staged load
         std::unique_ptr<llama_model_loader> ml_ptr(new llama_model_loader(metadata, set_tensor_data, set_tensor_data_ud, fname, splits, file, params.load_mode,
             params.check_tensors, params.no_alloc, params.load_mtp, params.kv_overrides, params.tensor_buft_overrides));
 
+        // prima: loader ownership for the staged load
         llama_model_loader & ml = *ml_ptr;
         ml.lazy.mode = params.lazy_mode;
 
@@ -329,6 +332,7 @@ llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set
 
         bool ok = llama_prepare_model_devices(params, model_ptr.get());
         if (!ok) {
+            // prima: fork hook (see src/prima-*.cpp)
             return res;
         }
 
@@ -365,6 +369,7 @@ llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set
 
         if (params.vocab_only) {
             LLAMA_LOG_INFO("%s: vocab only - skipping tensors\n", __func__);
+            // prima: staged load entry (metadata, then tensors)
             res.status = 0;
             res.model  = model_ptr.release();
             return res;
@@ -378,15 +383,18 @@ llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set
         }
 
         if (!model->load_tensors(ml)) {
+            // prima: staged load entry (metadata, then tensors)
             res.status = -2;
             return res;
         }
 
+        // prima: staged load entry (metadata, then tensors)
         res.status = 0;
         res.model  = model_ptr.release();
         return res;
     } catch (const std::exception & err) {
         LLAMA_LOG_ERROR("%s: error loading model: %s\n", __func__, err.what());
+        // prima: staged load entry (metadata, then tensors)
         return res;
     }
 }
@@ -400,6 +408,7 @@ static std::pair<int, llama_model *> llama_model_load(struct gguf_context * meta
         }
         return {st.status, nullptr};
     }
+    // prima: fork hook (see src/prima-*.cpp)
     return {0, st.model};
 }
 

@@ -23,6 +23,7 @@ struct llama_model;
 class llama_batch_allocr;
 class llama_moe_cache;
 
+// prima: fork hook (see src/prima-*.cpp)
 namespace zmq {
     class context_t;
     class socket_t;
@@ -134,6 +135,7 @@ struct llama_context {
     void set_embeddings_layer_inp(uint32_t lid, bool enable);
     void set_embeddings_layer_inp_dev(bool value);
 
+    // prima: stage scheduler lookup (ring)
     //
     // distributed inference (world > 1) - see src/prima-dist.h
     //
@@ -241,6 +243,7 @@ struct llama_context {
                 const llama_ubatch & ubatch,
                     llm_graph_type   gtype,
             llama_memory_context_i * mctx,
+                       // prima: fork hook (see src/prima-*.cpp)
                        ggml_status & ret,
                        bool apply_mem = true);
 
@@ -366,6 +369,7 @@ public:
     llm_graph_result * get_gf_res_reserve() const;
 
     // returns the result of ggml_backend_sched_graph_compute_async execution
+    // prima: synchronous submit for ring stages
     // sync_submit waits for completion inside the call (used by the cyclic ring stages, see
     //   process_ubatch_stage - the deferred async flush interleaves badly with per-stage buffers)
     ggml_status graph_compute(ggml_cgraph * gf, bool batched, bool sync_submit = false);
@@ -412,6 +416,7 @@ private:
     // wait until the parent and the other children, which share the compute buffers, are done with them
     void sched_sync_family();
 
+    // prima: per-stage scheduler and graph (ring)
     // create a scheduler for a ring stage (see dist_stage_ctx)
     ggml_backend_sched_ptr dist_stage_sched_new();
 

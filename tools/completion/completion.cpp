@@ -151,6 +151,7 @@ int llama_completion(int argc, char ** argv) {
         return 1;
     }
 
+    // prima: distributed config (world size, rank)
     if (params.n_world > 1 && params.rank != 0) {
         // worker rank: serve the hidden-state ring until the master stops it. no prompts,
         // no sampling - the master (rank 0) owns the output head
