@@ -86,13 +86,27 @@ check() { # name flags
             rc=1
             return
         fi
+        if [ "$name" = "cycles -k 2" ]; then
+            local log1="/tmp/v120-lp-$TAG-$tag-r1.log"
+            local w0 w1
+            w0=$(grep -a "final rank 0 of 2" "$log0" | tail -1 | sed 's/.*window \([0-9]*\) layers.*/\1/')
+            w1=$(grep -a "final rank 1 of 2" "$log1" | tail -1 | sed 's/.*window \([0-9]*\) layers.*/\1/')
+            local sum=$(( ${w0:-0} + ${w1:-0} ))
+            if [ "$sum" -le 0 ] || [ $(( L_LAYERS % sum )) -ne 0 ] || [ $(( L_LAYERS / sum )) -ne 2 ]; then
+                echo "  $name: FAIL (both ranks must stay in the ring with k = 2: windows ${w0:-?} + ${w1:-?}, L = $L_LAYERS)"
+                rc=1
+                return
+            fi
+        fi
         echo "  $name: OK ($marker, w/ngl = ${table% })"
     fi
 }
 
+L_LAYERS=${L_LAYERS:-24}   # layer count of MODEL, the cycle check needs it
+
 check "auto"          ""
 check "master-prio"   "--master-priority 0.9"
-check "cycles -k 2"   "-k 2"
+check "cycles -k 2"   "-k 2 --master-priority 0.5"
 
 [ $rc -eq 0 ] && echo "v120-lp: OK" || echo "v120-lp: FAIL"
 exit $rc
