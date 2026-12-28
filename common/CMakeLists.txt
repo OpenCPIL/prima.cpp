@@ -59,6 +59,8 @@ add_library(${TARGET}
     ${LLAMA_CHAT_PARSERS_SOURCES}
     arg.cpp
     arg.h
+    prima-dist-sched.cpp
+    prima-dist-sched.h
     prima-profiler.cpp
     prima-profiler.h
     base64.hpp
