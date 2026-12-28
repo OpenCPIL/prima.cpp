@@ -15,7 +15,13 @@ N=${N:-8}
 LOAD_WAIT=${LOAD_WAIT:-6}
 PROMPT_FILE=${PROMPT_FILE:-/tmp/mid-ru.txt}
 
-[ -f "$PROMPT_FILE" ] || { echo "v120-qwen35-world2: missing $PROMPT_FILE (160 random ru words, seed 7)"; exit 1; }
+if [ ! -f "$PROMPT_FILE" ]; then
+    python3 -c '
+import random
+random.seed(7)
+words = ["алгоритм","память","слой","граф","ранг","токен","вектор","матрица","поток","узел","кэш","батч","окно","вес","норма","внимание"]
+print(" ".join(random.choice(words) for _ in range(160)))' > "$PROMPT_FILE"
+fi
 P=$(cat "$PROMPT_FILE")
 
 "$BIN/llama-completion" -m "$MODEL" -c 512 -b 16 -t 2 -n "$N" --temp 0 -no-cnv \
