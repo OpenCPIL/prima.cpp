@@ -10,6 +10,7 @@
 #include "llama-model-loader.h"
 #include "llama-model-saver.h"
 #include "llama-model.h"
+#include "prima-dist-model.h"
 
 #include "ggml.h"
 #include "ggml-cpp.h"
@@ -312,14 +313,8 @@ static bool llama_prepare_model_devices(const llama_model_params & params, llama
     return true;
 }
 
-struct llama_load_stage {
-    int                   status = -1;
-    llama_model         * model  = nullptr;
-    llama_model_loader  * ml     = nullptr;
-};
-
 // Returns status 0 on success, -1 on error, and -2 on cancellation via llama_progress_callback
-static llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set_tensor_data_t set_tensor_data, void * set_tensor_data_ud,
+llama_load_stage llama_model_load_stage(gguf_context * metadata, llama_model_set_tensor_data_t set_tensor_data, void * set_tensor_data_ud,
         const std::string & fname, std::vector<std::string> & splits, FILE * file, llama_model_params & params, bool load_tensors_now) {
     llama_load_stage res;
     try {
@@ -519,123 +514,6 @@ struct llama_model * llama_model_load_from_file_ptr(FILE * file, struct llama_mo
     std::string path_model;
     std::vector<std::string> splits = {};
     return llama_model_load_from_file_impl(nullptr, nullptr, nullptr, path_model, splits, file, params);
-}
-
-static struct llama_model * prima_model_load_metadata_impl(
-        const std::string & path_model,
-        std::vector<std::string> & splits,
-        struct llama_model_params params,
-        struct llama_model_loader ** out_ml) {
-    GGML_ASSERT(out_ml != nullptr);
-    *out_ml = nullptr;
-
-    ggml_time_init();
-
-    if (!params.vocab_only && ggml_backend_reg_count() == 0) {
-        LLAMA_LOG_ERROR("%s: no backends are loaded. hint: use ggml_backend_load() or ggml_backend_load_all() to load a backend before calling this function\n", __func__);
-        return nullptr;
-    }
-
-    llama_load_stage st = llama_model_load_stage(nullptr, nullptr, nullptr, path_model, splits, /*file*/ nullptr, params, false);
-    if (st.status < 0) {
-        if (st.model) {
-            llama_model_free(st.model);
-        }
-        return nullptr;
-    }
-
-    *out_ml = st.ml;
-    return st.model;
-}
-
-struct llama_model * prima_model_load_metadata(
-        const char * path_model,
-        struct llama_model_params params,
-        struct llama_model_loader ** out_ml) {
-    if (path_model == nullptr || out_ml == nullptr) {
-        LLAMA_LOG_ERROR("%s: invalid arguments\n", __func__);
-        return nullptr;
-    }
-    std::vector<std::string> splits = {};
-    return prima_model_load_metadata_impl(path_model, splits, params, out_ml);
-}
-
-struct llama_model * prima_model_load_metadata_from_splits(
-        const char ** paths,
-        size_t n_paths,
-        struct llama_model_params params,
-        struct llama_model_loader ** out_ml) {
-    if (paths == nullptr || n_paths == 0 || out_ml == nullptr) {
-        LLAMA_LOG_ERROR("%s: invalid arguments\n", __func__);
-        return nullptr;
-    }
-    std::vector<std::string> splits;
-    splits.reserve(n_paths);
-    for (size_t i = 0; i < n_paths; ++i) {
-        splits.push_back(paths[i]);
-    }
-    const std::string path_model = splits.front();
-    return prima_model_load_metadata_impl(path_model, splits, params, out_ml);
-}
-
-int prima_model_load_tensors_staged(
-        struct llama_model * model,
-        struct llama_model_loader * ml,
-        struct llama_model_params params) {
-    if (model == nullptr || ml == nullptr) {
-        LLAMA_LOG_ERROR("%s: invalid arguments\n", __func__);
-        return -1;
-    }
-    if (params.vocab_only) {
-        return 0;
-    }
-
-    auto * base = dynamic_cast<llama_model_base *>(model);
-    if (base == nullptr) {
-        LLAMA_LOG_ERROR("%s: invalid model instance\n", __func__);
-        return -1;
-    }
-
-    unsigned cur_percentage = 0;
-    const auto saved_cb = params.progress_callback;
-    const auto saved_ud = params.progress_callback_user_data;
-    if (params.progress_callback == nullptr) {
-        params.progress_callback_user_data = &cur_percentage;
-        params.progress_callback = [](float progress, void * ctx) {
-            unsigned * cur_percentage_p = (unsigned *) ctx;
-            unsigned percentage = (unsigned) (100 * progress);
-            while (percentage > *cur_percentage_p) {
-                *cur_percentage_p = percentage;
-                LLAMA_LOG_CONT(".");
-                if (percentage >= 100) {
-                    LLAMA_LOG_CONT("\n");
-                }
-            }
-            return true;
-        };
-    }
-
-    model->set_model_params(params);
-    model->hparams.vocab_only = false;
-
-    const bool ok = base->load_tensors(*ml);
-
-    // do not keep the pointer to the stack-local progress state in the model
-    if (params.progress_callback != saved_cb) {
-        params.progress_callback = saved_cb;
-        params.progress_callback_user_data = saved_ud;
-        model->set_model_params(params);
-    }
-
-    if (!ok) {
-        return -2;
-    }
-    base->ml = nullptr;
-    return 0;
-}
-
-void prima_model_loader_free(struct llama_model_loader * ml) {
-    delete ml;
 }
 
 void llama_model_save_to_file(const struct llama_model * model, const char * path_model) {
