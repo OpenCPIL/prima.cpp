@@ -27,6 +27,7 @@ import gguf
 
 # --- gpt2 byte-level token strings (same mapping as llama.cpp unicode.cpp) ---
 def byte_tokens():
+    """byte-level BPE vocabulary: 256 single-byte tokens, no merges."""
     tokens = []
     for ch in range(0x21, 0x7E + 1):
         tokens.append(chr(ch))
@@ -44,10 +45,12 @@ def byte_tokens():
 
 
 def rnd(shape, scale=0.02):
+    """deterministic small random float32 tensor (fixed seed 42), the weights of the synthetic models."""
     return (np.random.default_rng(42).standard_normal(shape) * scale).astype(np.float32)
 
 
 def write_model(out, arch, h, tensors, embd_f16=False, pre='qwen2'):
+    """writes one GGUF file: hyperparameters h, the tokenizer and the tensors."""
     w = gguf.GGUFWriter(out, arch)
     w.add_name(f'synthetic-{arch}')
     w.add_file_type(gguf.LlamaFileType.MOSTLY_F16)
@@ -96,6 +99,7 @@ def write_model(out, arch, h, tensors, embd_f16=False, pre='qwen2'):
 
 
 def gen_qwen3moe(out, embd_f16=False, n_layer=2):
+    """synthetic qwen3moe model (MoE FFN, n_layer blocks)."""
     h = dict(n_layer=n_layer, n_embd=64, n_head=8, n_head_kv=2, head_dim=8,
              n_expert=4, n_expert_used=2, n_ff_exp=64)
     E, HKV, D = h['n_embd'], h['n_head_kv'], h['head_dim']
@@ -121,6 +125,7 @@ def gen_qwen3moe(out, embd_f16=False, n_layer=2):
 
 
 def gen_qwen3(out, embd_f16=False, n_layer=2):
+    """synthetic qwen3 dense model (QK-norm, n_layer blocks)."""
     h = dict(n_layer=n_layer, n_embd=64, n_head=8, n_head_kv=2, head_dim=8, n_ff=64)
     E, HKV, D = h['n_embd'], h['n_head_kv'], h['head_dim']
     t = [('token_embd.weight', rnd((258, E))),
@@ -144,6 +149,7 @@ def gen_qwen3(out, embd_f16=False, n_layer=2):
 
 
 def gen_qwen2_common(out, arch, moe, embd_f16=False, n_layer=2):
+    """shared generator for qwen2 and qwen2moe (moe selects the expert FFN)."""
     h = dict(n_layer=2, n_embd=64, n_head=8, n_head_kv=2, head_dim=8, n_ff=64)
     if moe:
         h.update(n_expert=4, n_expert_used=2, n_ff_exp=64, n_ff_shexp=64)
@@ -184,6 +190,7 @@ def gen_qwen2_common(out, arch, moe, embd_f16=False, n_layer=2):
 
 
 def gen_llama(out, embd_f16=False, n_layer=2):
+    """synthetic llama dense model (separate q/k/v without biases)."""
     # plain llama-3 style dense block: separate q/k/v without biases
     h = dict(n_layer=n_layer, n_embd=64, n_head=8, n_head_kv=2, head_dim=8, n_ff=64)
     E, HKV, D = h['n_embd'], h['n_head_kv'], h['head_dim']
@@ -206,6 +213,7 @@ def gen_llama(out, embd_f16=False, n_layer=2):
 
 
 def gen_qwen(out, embd_f16=False, n_layer=2):
+    """synthetic qwen v1 model (multi-head attention, fused qkv)."""
     # Qwen v1 is multi-head (MHA): K/V are n_embd wide, matching the fused qkv
     h = dict(n_layer=n_layer, n_embd=64, n_head=8, n_head_kv=8, head_dim=8, n_ff=64)
     E, D = h['n_embd'], h['head_dim']
@@ -228,6 +236,7 @@ def gen_qwen(out, embd_f16=False, n_layer=2):
 
 
 def gen_rwkv6qwen2(out, embd_f16=False, n_layer=2):
+    """synthetic rwkv6qwen2 model (gated linear attention variant)."""
     # RWKV6-Qwen2 (qrwkv/gated-linear-attn variant: no time_mix_first, no ln,
     # fused lerp, token_shift_count=1). Reference: upstream rwkv6qwen2.cpp.
     E = 64
@@ -293,6 +302,7 @@ def gen_rwkv6qwen2(out, embd_f16=False, n_layer=2):
 
 
 def main():
+    """command line entry: prima-gen-synthetic-gguf.py <arch> <out.gguf> [options]; writes the model."""
     arch, out = sys.argv[1], sys.argv[2]
     args = sys.argv[3:]
     embd_f16 = '--f16-embd' in args

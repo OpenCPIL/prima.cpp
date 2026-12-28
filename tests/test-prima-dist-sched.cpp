@@ -23,6 +23,10 @@ static int failures = 0;
         }                                    \
     } while (0)
 
+// what:    options of a synthetic device profile
+// used by: make_dev (test cases)
+// does:    sets the cpu cores, the GPU presence, VRAM and GPU flops of one fake rank
+// returns: plain data
 struct profile_opts {
     float avail_gib  = 16.0f;
     float cpu_gflops = 20.0f;
@@ -32,6 +36,10 @@ struct profile_opts {
     float gpu_gflops = 100.0f;
 };
 
+// what:    builds a synthetic device profile for one rank
+// used by: test cases of main()
+// does:    fills the device name, the model counters and the hardware columns from o
+// returns: the device profile
 static device_info make_dev(uint32_t rank, const profile_opts & o, const model_flops & mf,
                             const model_params & mp, const model_bytes & mb) {
     device_info d;
@@ -117,6 +125,10 @@ static device_info make_dev(uint32_t rank, const profile_opts & o, const model_f
 
 // the LP consumes the model numbers the profiler extracts from the tensor metadata; the test only
 // moves the hardware columns around, so take the real per-layer numbers from the fixture
+// what:    fills the model counters from the fixture tensors
+// used by: test cases of main()
+// does:    calls prima_model_n_flops on the loaded metadata and checks it returned true
+// returns: no value; fails the test otherwise
 static void measured_model(struct llama_model * model, struct llama_model_loader * ml,
                            model_flops & mf, model_params & mp, model_bytes & mb) {
     enum ggml_type inp_embd_dtype = GGML_TYPE_F32;

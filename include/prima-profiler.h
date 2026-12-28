@@ -2,14 +2,22 @@
 
 #include <cstdint>
 
+// what:    kind of a layer for the profiler counters
+// used by: prima_model_n_flops and the scheduler tables
+// does:    input (embedding), output (head), backend (transformer block)
+// returns: the value selects the counter bucket
 enum profiler_layer_type {
     PROFILER_LAYER_INPUT   = 0,
     PROFILER_LAYER_OUTPUT  = 1,
     PROFILER_LAYER_BACKEND = 2,
 };
 
+// what:    flops per weight type for the device profiler
+// used by: prima_model_n_flops, common_dist_auto_schedule
+// does:    counts the floating point work per layer and output type; averaged per layer by prima_model_n_flops
+// returns: filled by prima_model_n_flops
 // model load / quantisation accounting used by the distributed auto-scheduler
-// (originally lived in upstream common/profiler.h; shared with libllama)
+// (ported from master prima.cpp common/profiler.h; the same struct lives in common/prima-profiler.h)
 struct model_flops {
     float   inp_embd_ms;
     int64_t output_f32_f32;
@@ -66,6 +74,10 @@ struct model_flops {
         {}
 };
 
+// what:    parameter count per weight type for the profiler
+// used by: prima_model_n_flops
+// does:    counts the parameters per layer kind and quantization type
+// returns: filled by prima_model_n_flops
 struct model_params {
     int64_t input_f32;
     int64_t input_f16;
@@ -144,6 +156,10 @@ struct model_params {
         {}
 };
 
+// what:    byte counts of the model and of the buffers the memory estimate uses
+// used by: prima_model_n_flops, prima_model_compute_buf_size
+// does:    total bytes per layer kind and the largest weight sizes of each kind
+// returns: filled by prima_model_n_flops
 struct model_bytes {
     int64_t nb_input;
     int64_t nb_layer;

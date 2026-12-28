@@ -2670,6 +2670,10 @@ uint32_t llama_model::n_gpu_layers() const {
     return params.n_gpu_layers >= 0 ? params.n_gpu_layers : hparams.n_layer_all + 1;
 }
 
+// what:    replaces the model params and re-applies them for the staged load
+// used by: prima_model_load_tensors_staged
+// does:    copies params_new; re-owns tensor_split and recomputes has_tensor_overrides
+// returns: no value
 // prima: model params re-applied for the staged load
 void llama_model::set_model_params(const llama_model_params & params_new) {
     params = params_new;

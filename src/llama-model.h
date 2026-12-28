@@ -1037,7 +1037,15 @@ struct llama_model {
 
     uint32_t n_gpu_layers() const;
     // prima: model params re-applied for the staged load
+// what:    replaces the model params and re-applies them for the staged load
+// used by: prima_model_load_tensors_staged
+// does:    copies params_new, owns the tensor_split array and the buffer-type overrides flag
+// returns: no value; keeps a copy of tensor_split
     void set_model_params(const llama_model_params & params_new);
+// what:    sets the GPU layer count of the model
+// used by: prima_model_set_n_gpu_layers, the auto-scheduler
+// does:    stores value in params.n_gpu_layers
+// returns: no value
     void set_n_gpu_layers(uint32_t value);
     llama_split_mode split_mode() const;
     llama_load_mode  load_mode()  const;
