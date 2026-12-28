@@ -1,5 +1,5 @@
-#ifndef PROFILER_H
-#define PROFILER_H
+#ifndef PRIMA_PROFILER_H
+#define PRIMA_PROFILER_H
 
 #include "ggml.h"
 #include "llama.h"
@@ -256,4 +256,4 @@ int      device_has_sycl   (void);
 size_t   serialize  (const struct device_info * dev_info, char ** buffer);
 size_t   deserialize(const char * buffer, struct device_info * dev_info);
 
-#endif // PROFILER_H
+#endif // PRIMA_PROFILER_H

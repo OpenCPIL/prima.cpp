@@ -13,8 +13,6 @@
 #include "ggml-backend.h"
 
 #include <algorithm>
-#include <cstdlib>
-#include <cstring>
 #include <regex>
 #include <stdexcept>
 #include <string>

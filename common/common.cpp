@@ -11,7 +11,6 @@
 #include "fit.h"
 #include "log.h"
 #include "llama.h"
-#include "prima-profiler.h"
 #include "sampling.h"
 #include "speculative.h"
 #include "unicode.h"

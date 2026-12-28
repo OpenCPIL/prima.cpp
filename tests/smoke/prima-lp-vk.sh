@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../.."
 
 BIN0=${BIN0:-build-vk/bin}   # master: Vulkan build
 BIN1=${BIN1:-build/bin}      # worker: CPU-only build
-MODEL=${MODEL:-../qwen2.5-0.5b-instruct-q4_k_m.gguf}
+MODEL=${MODEL:-../Llama-3.2-1B-Instruct-Q4_K_M.gguf}
 PROMPT=${PROMPT:-'The capital of France is'}
 EXPECT=${EXPECT:-'The capital of France is Paris'}
 N=${N:-16}

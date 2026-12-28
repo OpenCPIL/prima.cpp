@@ -19,6 +19,9 @@ set(LLAMA_CORE_SOURCES
     prima-dist.cpp
     prima-dist-model.cpp
     prima-dist-context.cpp
+    prima-dist.h
+    prima-dist-model.h
+    prima-dist-topo.h
     llama-grammar.cpp
     llama-graph.cpp
     llama-hparams.cpp
