@@ -1807,6 +1807,11 @@ static bool assign_layers_to_device(
         }
     }
 
+    LOG_INF("\n----- Allocation Strategy (proportional) -----\n");
+    for (uint32_t m = 0; m < n_world; ++m) {
+        LOG_INF("%s: window = %u, gpu layers = %u\n", dev_info_set[m].device_name, n_layer_window[m], n_gpu_layers[m]);
+    }
+
 #endif
 
     return true;
@@ -2198,6 +2203,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
         if (!auto_done) {
             // no table yet: every rank loads the whole model and the ring negotiates on speeds
+            COM_INF("%s: fallback = speed negotiation\n", __func__);
             mparams.n_world = 1;
             mparams.rank    = 0;
             std::fill(std::begin(mparams.n_layer_window), std::end(mparams.n_layer_window), (uint32_t) 0);
@@ -2352,6 +2358,12 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         llama_dist_negotiate_windows(model, &cparams, tps);
         std::copy(std::begin(cparams.n_layer_window), std::end(cparams.n_layer_window),
                   params.n_layer_window.begin());
+
+        std::string table;
+        for (uint32_t r = 0; r < cparams.n_world; ++r) {
+            table += " " + std::to_string(cparams.n_layer_window[r]);
+        }
+        COM_INF("%s: negotiated windows:%s\n", __func__, table.c_str());
     }
 
     llama_context * lctx = llama_init_from_model(model, cparams);
@@ -2797,6 +2809,8 @@ static bool common_dist_auto_schedule(common_params & params, struct llama_model
     if (sched.n_ctx == 0) {
         sched.n_ctx = (uint32_t) llama_model_n_ctx_train(model);
     }
+
+    COM_INF("%s: scheduler = %s\n", __func__, common_dist_scheduler_has_lp() ? "HiGHS LP" : "proportional");
 
     device_info dev_info;
     dev_info.rank    = rank;

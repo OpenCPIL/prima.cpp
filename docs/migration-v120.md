@@ -276,3 +276,26 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
      priority, fixed -k, VRAM presence and size, slow disk);
      scripts/smoke/v120-lp.sh (unit + world-2 auto / -k 2 / --master-priority,
      bit-exact vs world-1); v120-world2-auto.sh now reports which path ran
+
+   status after the transport and profiler fixes:
+   - transport: the PUSH sockets of the profile gather, the table broadcast and
+     the old speed negotiation linger 10 min (a message waits for the peer's
+     bind instead of being dropped), the PULLs time out after 10 min with an
+     explicit abort. the lost-contact race of the first runs is gone.
+   - profiler: device_flops leaked its backend scheduler and the CPU backend it
+     creates next to a Vulkan device; both are freed now.
+   - tier v120-lp (CPU, bit-exact vs world 1), HiGHS build: auto and -k 2 end
+     in the speed fallback because the LP drops the 1-layer worker (device
+     removal belongs to stage 6), master-priority 0.9 runs the LP table
+     (master 1 layer, worker 23). no-HiGHS build: proportional split in all
+     three cases.
+   - known gap: the speed fallback ignores -k (n_cycles); the k=2 tier case
+     runs with k=1 there and is still bit-exact. fix it with stage 6 or
+     reject -k on the fallback path.
+   - open, blocking the Vulkan acceptance: a Vulkan master under the LP path
+     intermittently stalls in the first decode or crashes inside the LP after
+     the device removal pass. the same windows (w=1, w=24) run clean through
+     -lw and through the staged loader with a fixed window, so the trigger is
+     the Vulkan device profile (flops / read-vram / mem-copy probes, each
+     creates and frees backends). not fixed yet; tier scripts/smoke/v120-lp-vk.sh
+     is red and stays red until this is resolved.

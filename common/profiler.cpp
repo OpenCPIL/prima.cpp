@@ -302,6 +302,7 @@ static float device_flops(struct llama_model * model, enum ggml_type src0t, enum
     bool ok = ggml_backend_sched_reserve(sched, gf);
     if (!ok) {
         LOG_INF("%s: failed to allocate compute buffers\n", __func__);
+        ggml_backend_sched_free(sched);
         ggml_free(ctx_cgraph);
         ggml_gallocr_free(allocr);
         ggml_free(ctx);
@@ -323,6 +324,12 @@ static float device_flops(struct llama_model * model, enum ggml_type src0t, enum
     double elapsed_seconds = ((double)t_end - (double)t_start) / 1e6; // convert to seconds
     double flops = (2.0 * (double)n_embd * (double)n_embd * (double)n_embd * n_repeat) / elapsed_seconds / 1e9; // convert to GFLOPS
 
+    ggml_backend_sched_free(sched);
+    for (ggml_backend_t bak : backends) {
+        if (bak != backend) {
+            ggml_backend_free(bak);
+        }
+    }
     ggml_free(ctx_cgraph);
     ggml_gallocr_free(allocr);
     ggml_free(ctx);

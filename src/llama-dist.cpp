@@ -420,6 +420,8 @@ void llama_dist_negotiate_windows(const llama_model * model, llama_context_param
     if (rank == 0) {
         zmq::socket_t pull(zctx, zmq::socket_type::pull);
         pull.set(zmq::sockopt::linger, 0);
+        // the report also lingers up to 10 min on the sender side; a dead rank must fail loudly
+        pull.set(zmq::sockopt::rcvtimeo, 600000);
         pull.bind(report_port(0));
 
         speed[0] = tps;
@@ -483,9 +485,9 @@ void llama_dist_negotiate_windows(const llama_model * model, llama_context_param
         GGML_ASSERT((int32_t) check == n_layer);
 
         // broadcast the full table to rank 1, which forwards it along the ring.
-        // linger so a peer that is still binding its PULL does not lose the message
+        // linger keeps the message queued until the peer binds its PULL
         zmq::socket_t push(zctx, zmq::socket_type::push);
-        push.set(zmq::sockopt::linger, 5000);
+        push.set(zmq::sockopt::linger, 600000);
         push.connect(assign_peer(1));
         push.send(zmq::buffer(lw), zmq::send_flags::none);
     } else {
@@ -499,14 +501,15 @@ void llama_dist_negotiate_windows(const llama_model * model, llama_context_param
         speed[rank] = tps;
 
         // every rank knows master_ip: report directly to the master.
-        // linger 5s: the master may still be binding its collect socket
-        push_rep.set(zmq::sockopt::linger, 5000);
+        // linger keeps the report queued until the master binds its collect socket
+        push_rep.set(zmq::sockopt::linger, 600000);
         push_rep.connect("tcp://" + std::string(cparams->master_ip) + ":" + std::to_string(cparams->data_port + 64));
 
         struct report { uint32_t rank; uint32_t pad; double tps; } own = { rank, 0, tps };
         push_rep.send(zmq::buffer(&own, sizeof(own)), zmq::send_flags::none);
 
-        // wait for the assignment table
+        // wait for the assignment table; a dead master must fail loudly
+        pull_assign.set(zmq::sockopt::rcvtimeo, 600000);
         zmq::message_t m;
         if (!pull_assign.recv(m, zmq::recv_flags::none) || m.size() < sizeof(uint32_t) * world) {
             GGML_ABORT("%s: rank %u failed to receive the window assignment", __func__, rank);
@@ -515,7 +518,7 @@ void llama_dist_negotiate_windows(const llama_model * model, llama_context_param
 
         if (rank + 1 < world) {
             zmq::socket_t push_assign(zctx, zmq::socket_type::push);
-            push_assign.set(zmq::sockopt::linger, 5000);
+            push_assign.set(zmq::sockopt::linger, 600000);
             push_assign.connect(assign_peer(rank + 1));
             push_assign.send(zmq::buffer(lw), zmq::send_flags::none);
         }
@@ -562,14 +565,17 @@ int llama_dist_gather_device_info(const llama_context_params * cparams,
         memcpy(out[rank], blob, blob_size);
         sizes[rank] = blob_size;
 
-        // linger so a master that is still binding its PULL does not lose the blob
+        // linger long enough for the master to finish profiling and bind its PULL: a short
+        // linger would silently drop the blob when this rank profiles faster than the master
         zmq::socket_t push(zctx, zmq::socket_type::push);
-        push.set(zmq::sockopt::linger, 5000);
+        push.set(zmq::sockopt::linger, 600000);
         push.connect("tcp://" + std::string(cparams->master_ip) + ":" + std::to_string(cparams->data_port + 64));
 
         zmq::message_t msg(blob_size);
         memcpy(msg.data(), blob, blob_size);
-        push.send(msg, zmq::send_flags::none);
+        if (!push.send(msg, zmq::send_flags::none)) {
+            GGML_ABORT("%s: rank %u failed to send its device profile", __func__, rank);
+        }
         return 1;
     }
 
@@ -579,9 +585,9 @@ int llama_dist_gather_device_info(const llama_context_params * cparams,
 
     zmq::socket_t pull(zctx, zmq::socket_type::pull);
     pull.set(zmq::sockopt::linger, 0);
-    // profiling runs device benchmarks before a rank sends, so wait long; a dead rank must fail
-    // loudly instead of hanging the ring
-    pull.set(zmq::sockopt::rcvtimeo, 900000);
+    // profiling runs device benchmarks before a rank sends, and the send lingers up to 10 min on
+    // its side; a dead rank must fail loudly instead of hanging the ring
+    pull.set(zmq::sockopt::rcvtimeo, 600000);
     pull.bind("tcp://*:" + std::to_string(cparams->data_port + 64));
 
     for (uint32_t i = 1; i < world; ++i) {
@@ -636,6 +642,9 @@ int llama_dist_bcast_layer_setup(llama_context_params * cparams,
     if (rank != 0) {
         zmq::socket_t pull(zctx, zmq::socket_type::pull);
         pull.set(zmq::sockopt::linger, 0);
+        // the master may still be solving the LP when this rank arrives; a dead master must fail
+        // loudly instead of hanging the ring
+        pull.set(zmq::sockopt::rcvtimeo, 600000);
         pull.bind("tcp://*:" + std::to_string(cparams->data_port + 192 + rank));
 
         zmq::message_t m;
@@ -650,18 +659,23 @@ int llama_dist_bcast_layer_setup(llama_context_params * cparams,
     memcpy(cparams->n_layer_window, table, world * sizeof(uint32_t));
     cparams->n_gpu_layers = table[world + rank];
 
-    // push it downstream (one-shot sockets: bind only for as long as this rank forwards)
+    // push it downstream (one-shot sockets: bind only for as long as this rank forwards); a long
+    // linger keeps the message queued until the next rank binds its PULL
     if (rank + 1 < world) {
         zmq::socket_t push(zctx, zmq::socket_type::push);
-        push.set(zmq::sockopt::linger, 5000);
+        push.set(zmq::sockopt::linger, 600000);
         push.connect(next_peer(rank + 1));
         zmq::message_t out(msg_size);
         memcpy(out.data(), msg.data(), msg_size);
         push.send(out, zmq::send_flags::none);
     }
 
-    LLAMA_LOG_INFO("%s: rank %u of %u -> window = %u, gpu layers = %u\n",
+    LLAMA_LOG_INFO("%s: rank %u of %u -> window = %u, gpu layers = %u, table:",
             __func__, rank, world, cparams->n_layer_window[rank], cparams->n_gpu_layers);
+    for (uint32_t r = 0; r < world; ++r) {
+        LLAMA_LOG_CONT(" %u", cparams->n_layer_window[r]);
+    }
+    LLAMA_LOG_CONT("\n");
 
     return 0;
 }
