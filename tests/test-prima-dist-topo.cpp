@@ -17,11 +17,19 @@ static int failures = 0;
         }                                    \
     } while (0)
 
+// what:    plans the topology for the given windows and GPU layers
+// used by: every case of main()
+// does:    pads lw and ngl to the world size and calls plan_topology
+// returns: the plan, ok = false for an invalid input
 static dist_topo run(std::vector<uint32_t> lw, std::vector<uint32_t> ngl) {
     ngl.resize(lw.size(), 0);
     return plan_topology((uint32_t) lw.size(), lw.data(), ngl.data());
 }
 
+// what:    entry point of the topology unit test
+// used by: run directly from build/bin (no smoke tier calls it)
+// does:    runs the role cases of plan_topology and prints OK or the failure count
+// returns: 0 when all cases pass, 1 otherwise
 int main() {
     std::printf("test-prima-dist-topo\n");
 

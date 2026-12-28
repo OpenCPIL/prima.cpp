@@ -20,6 +20,10 @@
 #include <string>
 #include <vector>
 
+// what:    sets up the distributed windowed tensor load
+// used by: llama_model_base::load_tensors
+// does:    reads n_world, rank and the windows from the model params and fills the dist_* fields
+// returns: no value; dist_active stays false for a single rank or an invalid window
 void llama_model_base::dist_setup(llama_model_loader & ml) {
     dist_active = false;
     const uint32_t nw = params.n_world > 0 ? (uint32_t) params.n_world : 1u;
@@ -56,6 +60,10 @@ void llama_model_base::dist_setup(llama_model_loader & ml) {
 }
 
 // true when this rank must materialize the tensor (see llama_model_params dist fields)
+// what:    true when this rank must load the tensor
+// used by: llama_model_base::create_tensor
+// does:    token_embd, output and the layer tensors follow the ring layout; global tensors load everywhere
+// returns: false skips the tensor (no buffer, no read)
 bool llama_model_base::dist_tensor_owned(const LLM_TN_IMPL & tn, int flags) const {
     if (!dist_active) {
         return true;
@@ -107,10 +115,18 @@ bool llama_model_base::dist_tensor_owned(const LLM_TN_IMPL & tn, int flags) cons
     return owned;
 }
 
+// what:    sets the GPU layer count of the model
+// used by: prima_model_set_n_gpu_layers, the auto-scheduler
+// does:    stores value in params.n_gpu_layers
+// returns: no value
 void llama_model::set_n_gpu_layers(uint32_t value) {
     params.n_gpu_layers = (int32_t) value;
 }
 
+// what:    first layer that reads a shared KV cache
+// used by: llama_context ctor (shared-KV window check)
+// does:    returns hparams.n_layer_kv_from_start
+// returns: -1 when every layer owns its KV
 int32_t prima_model_n_layer_kv_from_start(const llama_model * model) {
     return model->hparams.n_layer_kv_from_start;
 }
@@ -119,26 +135,50 @@ int32_t prima_model_n_layer_kv_from_start(const llama_model * model) {
 // distributed auto-scheduler support (upstream prima.cpp profiler / LP)
 //
 
+// what:    number of layers of the model
+// used by: profiler and scheduler
+// does:    returns hparams.n_layer()
+// returns: the layer count
 uint32_t prima_model_n_layers(const struct llama_model * model) {
     return model->hparams.n_layer();
 }
 
+// what:    K embedding size per token
+// used by: profiler (KV estimate)
+// does:    returns hparams.n_embd_k_gqa()
+// returns: the size
 int32_t prima_model_n_embd_k_gqa(const struct llama_model * model) {
     return (int32_t) model->hparams.n_embd_k_gqa();
 }
 
+// what:    V embedding size per token
+// used by: profiler (KV estimate)
+// does:    returns hparams.n_embd_v_gqa()
+// returns: the size
 int32_t prima_model_n_embd_v_gqa(const struct llama_model * model) {
     return (int32_t) model->hparams.n_embd_v_gqa();
 }
 
+// what:    GPU layer count of the model
+// used by: profiler and scheduler
+// does:    returns model->n_gpu_layers()
+// returns: the count
 uint32_t prima_model_n_gpu_layers(const struct llama_model * model) {
     return model->n_gpu_layers();
 }
 
+// what:    sets the GPU layer count of the model
+// used by: the auto-scheduler
+// does:    forwards to llama_model::set_n_gpu_layers
+// returns: no value
 void prima_model_set_n_gpu_layers(struct llama_model * model, uint32_t value) {
     model->set_n_gpu_layers(value);
 }
 
+// what:    buffer type of a device
+// used by: profiler (device memory probe)
+// does:    uses the device index when the rank has it, otherwise the first GPU, otherwise the CPU buffer type
+// returns: the buffer type
 ggml_backend_buffer_type_t prima_dev_buffer_type(struct llama_model * model, int device) {
     if (device >= 0 && device < (int) model->devices.size()) {
         return ggml_backend_dev_buffer_type(model->devices[device].dev);
@@ -153,6 +193,10 @@ ggml_backend_buffer_type_t prima_dev_buffer_type(struct llama_model * model, int
     return ggml_backend_cpu_buffer_type();
 }
 
+// what:    adds one tensor to the flops counters of the profiler
+// used by: prima_model_n_flops
+// does:    selects the bucket by layer kind and tensor type
+// returns: no value; throws on an unknown type
 static void count_n_flops(struct model_flops * n_flops, enum ggml_type dtype, enum profiler_layer_type ltype, int64_t n) {
     switch (ltype) {
         case PROFILER_LAYER_OUTPUT:
@@ -198,6 +242,10 @@ static void count_n_flops(struct model_flops * n_flops, enum ggml_type dtype, en
     }
 }
 
+// what:    adds one tensor to the parameter counters of the profiler
+// used by: prima_model_n_flops
+// does:    selects the bucket by layer kind and tensor type
+// returns: no value; throws on an unknown type
 static void count_n_params(struct model_params * n_params, enum ggml_type dtype, enum profiler_layer_type ltype, size_t n) {
     const int64_t n_i64t = static_cast<int64_t>(n);
     switch (ltype) {
@@ -263,6 +311,10 @@ static void count_n_params(struct model_params * n_params, enum ggml_type dtype,
     }
 }
 
+// what:    adds one tensor to the byte counters of the profiler
+// used by: prima_model_n_flops
+// does:    selects the bucket by layer kind
+// returns: no value
 static void count_n_bytes(struct model_bytes * n_bytes, enum profiler_layer_type ltype, size_t n) {
     const int64_t n_i64t = static_cast<int64_t>(n);
     switch (ltype) {
@@ -274,6 +326,11 @@ static void count_n_bytes(struct model_bytes * n_bytes, enum profiler_layer_type
     }
 }
 
+// what:    predicts the compute buffer size of a rank
+// used by: common_model_params / auto-scheduler
+// does:    estimates GPU and CPU compute buffers for the backend, the rank role and the ubatch size, logs the result
+// returns: writes cpu_buf and gpu_buf in bytes
+// notes:   a predicted upper bound, not an exact value
 void prima_model_compute_buf_size(
                              int64_t * cpu_buf,
                              int64_t * gpu_buf,
@@ -433,6 +490,10 @@ void prima_model_compute_buf_size(
     }
 }
 
+// what:    total KV cache size of the context
+// used by: auto-scheduler
+// does:    computes the K and V bytes for n_ctx and the layers on CPU and GPU
+// returns: writes cpu_cache and gpu_cache in bytes
 void prima_total_kv_size(
                             uint64_t * cpu_cache,
                             uint64_t * gpu_cache,
@@ -452,6 +513,10 @@ void prima_total_kv_size(
     }
 }
 
+// what:    KV cache size of the context for the expected history
+// used by: auto-scheduler
+// does:    like prima_total_kv_size, with n_kv from n_predict and the flash attention padding
+// returns: writes cpu_cache and gpu_cache in bytes
 void prima_kv_size(
                              int64_t * cpu_cache,
                              int64_t * gpu_cache,
@@ -480,6 +545,10 @@ void prima_kv_size(
     }
 }
 
+// what:    true for the architectures the auto-scheduler profiles
+// used by: prima_model_n_flops, common_dist_auto_schedule
+// does:    checks the arch against the supported list (llama, refact, minicpm, granite, granite-moe, qwen2)
+// returns: true when supported
 bool prima_model_supports_auto_scheduler(const struct llama_model * model) {
     switch (model->arch) {
         case LLM_ARCH_LLAMA:
@@ -494,6 +563,10 @@ bool prima_model_supports_auto_scheduler(const struct llama_model * model) {
     }
 }
 
+// what:    counts the flops, parameters and bytes of the model from its tensor metadata
+// used by: common_dist_auto_schedule
+// does:    walks the weight map without touching the data and fills the profiler structs
+// returns: false when the arch is not supported or the arguments are invalid
 bool prima_model_n_flops(
             struct llama_model * model,
      struct llama_model_loader * ml,
@@ -663,6 +736,10 @@ bool prima_model_n_flops(
 // staged model loading
 //
 
+// what:    loads the metadata of a model without tensors
+// used by: prima_model_load_metadata, prima_model_load_metadata_from_splits
+// does:    calls llama_load_stage with load_tensors_now = false
+// returns: the model, out_ml receives the loader for the staged load
 static struct llama_model * prima_model_load_metadata_impl(
         const std::string & path_model,
         std::vector<std::string> & splits,
@@ -690,6 +767,10 @@ static struct llama_model * prima_model_load_metadata_impl(
     return st.model;
 }
 
+// what:    loads the metadata of one model file
+// used by: common_model_load_metadata
+// does:    argument check and the impl with a single path
+// returns: the model or nullptr
 struct llama_model * prima_model_load_metadata(
         const char * path_model,
         struct llama_model_params params,
@@ -702,6 +783,10 @@ struct llama_model * prima_model_load_metadata(
     return prima_model_load_metadata_impl(path_model, splits, params, out_ml);
 }
 
+// what:    loads the metadata of a split model
+// used by: common_model_load_metadata
+// does:    argument check, then the impl with the split list
+// returns: the model or nullptr
 struct llama_model * prima_model_load_metadata_from_splits(
         const char ** paths,
         size_t n_paths,
@@ -720,6 +805,10 @@ struct llama_model * prima_model_load_metadata_from_splits(
     return prima_model_load_metadata_impl(path_model, splits, params, out_ml);
 }
 
+// what:    loads the tensors after the scheduler decided the window
+// used by: common_init_from_params (distributed)
+// does:    sets the model params, runs load_tensors with the loader from the metadata step, restores the progress callback
+// returns: 0 on success, -1 invalid arguments, -2 load failure
 int prima_model_load_tensors_staged(
         struct llama_model * model,
         struct llama_model_loader * ml,
@@ -776,6 +865,10 @@ int prima_model_load_tensors_staged(
     return 0;
 }
 
+// what:    frees a loader from the staged load
+// used by: common_init_from_params (distributed)
+// does:    deletes the loader
+// returns: no value
 void prima_model_loader_free(struct llama_model_loader * ml) {
     delete ml;
 }

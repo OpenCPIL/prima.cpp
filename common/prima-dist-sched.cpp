@@ -42,6 +42,10 @@ struct HiGHSException {
 #endif
 
 template <typename T>
+// what:    formats a vector for logs
+// used by: scheduler logs
+// does:    joins the values with commas
+// returns: the string
 static std::string vec_to_str(const std::vector<T> & vec) {
     std::ostringstream oss;
     oss << "[";
@@ -55,6 +59,10 @@ static std::string vec_to_str(const std::vector<T> & vec) {
     return oss.str();
 }
 
+// what:    maps the GPU support of a device to a backend type
+// used by: prima_model_compute_buf_size calls
+// does:    checks CUDA, Metal, Vulkan and falls back to CPU
+// returns: the backend type
 static backend_type get_backend_type(const gpu_support & support) {
     if (support.cuda)    return BACKEND_CUDA;
     if (support.metal)   return BACKEND_METAL;
@@ -66,10 +74,18 @@ static backend_type get_backend_type(const gpu_support & support) {
 }
 
 // a device with any usable GPU backend can run layers on the device
+// what:    true when the device can run layers on a GPU backend
+// used by: assign_layers_to_device
+// does:    checks the GPU support of the device profile
+// returns: true or false
 static bool dev_has_gpu(const device_info & dev) {
     return dev.gpu_support.cuda || dev.gpu_support.metal || dev.gpu_support.vulkan;
 }
 
+// what:    solves the per-device layer and GPU layer split
+// used by: common_dist_schedule_tables (drop_weak = false)
+// does:    HiGHS LP over (w, n) per rank when built with HiGHS, otherwise a proportional RAM and VRAM split
+// returns: true when a table was produced
 static bool assign_layers_to_device(
                                 uint32_t   n_world,
                        const device_info * dev_info_set,
@@ -822,6 +838,10 @@ static bool assign_layers_to_device(
     return true;
 }
 
+// what:    solves the split and drops weak devices
+// used by: common_dist_schedule_tables (drop_weak = true)
+// does:    runs assign_layers_to_device, removes ranks that get no layers, plans the topology with plan_topology
+// returns: true when the table is valid
 static bool assign_layers_and_select_devices(
                                 uint32_t   n_world,
                 std::vector<device_info>   dev_infos,
@@ -886,6 +906,10 @@ static bool assign_layers_and_select_devices(
     return true;
 }
 
+// what:    per-rank layer windows and GPU layers from the device profiles
+// used by: tests, common_dist_auto_schedule
+// does:    dispatches to assign_layers_to_device or assign_layers_and_select_devices
+// returns: true when the tables are filled
 bool common_dist_schedule_tables(uint32_t n_world, const std::vector<device_info> & dev_infos,
                                  uint32_t * n_layer_window, uint32_t * n_gpu_layers,
                                  struct llama_model * model, const struct llama_context_params cparams,
@@ -895,6 +919,10 @@ bool common_dist_schedule_tables(uint32_t n_world, const std::vector<device_info
         : assign_layers_to_device       (n_world, dev_infos.data(), n_layer_window, n_gpu_layers, model, cparams);
 }
 
+// what:    true when the build has the HiGHS LP scheduler
+// used by: common_dist_auto_schedule, tests
+// does:    reports the USE_HIGHS build option
+// returns: true with HiGHS, false otherwise
 bool common_dist_scheduler_has_lp(void) {
 #if defined(USE_HIGHS)
     return true;
@@ -903,6 +931,10 @@ bool common_dist_scheduler_has_lp(void) {
 #endif
 }
 
+// what:    serves the ring on a worker rank until stop
+// used by: tools/server/server.cpp, tools/completion (rank > 0)
+// does:    runs llama_decode in the serve loop; optionally installs SIGINT/SIGTERM handlers that stop the ring
+// returns: no value; returns after the ring stopped
 void common_dist_serve_worker(llama_context * ctx, bool handle_signals) {
     static std::atomic<bool> g_stop{ false };
     g_stop.store(false);
@@ -938,6 +970,10 @@ void common_dist_serve_worker(llama_context * ctx, bool handle_signals) {
     }
 }
 
+// what:    loads metadata of a (split) model for the staged load
+// used by: common_init_from_params (distributed)
+// does:    one path or a split list, forwards to the prima metadata loaders
+// returns: the model or nullptr
 struct llama_model * common_model_load_metadata(const std::vector<std::string> & paths, const struct llama_model_params & mparams,
                                                 struct llama_model_loader ** ml) {
     if (paths.size() == 1) {
@@ -956,6 +992,10 @@ struct llama_model * common_model_load_metadata(const std::vector<std::string> &
 // metadata-only model, the master collects the profiles over the ring, solves the LP for
 // (layers, gpu layers) per rank and sends the table back. returns false when no table was
 // produced, in which case every rank falls back to the proportional speed negotiation
+// what:    distributed auto-schedule: profiles the device, collects the profiles, solves and broadcasts the table
+// used by: common_init_from_params when world > 1 and no -lw is given
+// does:    every rank profiles its device on the metadata model, the master gathers the profiles over the ring, solves the table, broadcasts it, and each rank fills cparams
+// returns: false when no table was produced; the caller then falls back to the proportional negotiation
 bool common_dist_auto_schedule(common_params & params, struct llama_model * model,
                                       struct llama_model_loader * ml,
                                       struct llama_model_params & mparams, struct llama_context_params & cparams,

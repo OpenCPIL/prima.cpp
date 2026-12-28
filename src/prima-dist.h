@@ -20,6 +20,10 @@
 // compiled when the library is built with libzmq (LLAMA_USE_ZMQ, see src/CMakeLists.txt)
 //
 
+// what:    layer window [lo, hi) of one ring stage, half-open
+// used by: llama_dist_compute_windows, llama_dist_stage, llama_context ctor
+// does:    holds the first and the last layer a stage computes
+// returns: lo and hi are layer indices, hi exclusive
 struct llama_dist_windows {
     int32_t lo;
     int32_t hi;
@@ -32,22 +36,43 @@ struct llama_dist_windows {
 //
 // out gets the rank windows of cycle 0 (contiguous layout when k == 1); n_cycles_out receives k.
 // returns false when n_world <= 1
+// what:    computes the per-rank layer windows of cycle 0 from n_layer_window
+// used by: llama_context ctor, scheduler tests
+// does:    checks sum(w) divides n_layer, fills out[] and the cycle count k = n_layer / sum(w)
+// returns: false when n_world <= 1, true otherwise
+// notes:   aborts on a zero window; the scheduler decides which ranks stay active
 bool llama_dist_compute_windows(const uint32_t * n_layer_window, uint32_t n_world, int32_t n_layer,
                                 llama_dist_windows * out /* [n_world] */, int32_t * n_cycles_out = nullptr);
 
 // window (stage) of a rank in a given cycle
+// what:    window of one rank in one ring cycle
+// used by: process_ubatch_cyclic, decode_dist, model loader
+// does:    walks the ring from rank 1 and returns the rank block of the given cycle
+// returns: the [lo, hi) range of the rank in that cycle
 llama_dist_windows llama_dist_stage(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_window, int32_t cycle);
 
 // true when the layer belongs to the rank under the cyclic layout above
+// what:    true when layer il belongs to rank under the cyclic layout
+// used by: llama_cparams_owns_layer, tensor loader
+// does:    maps il to its cycle and block and compares the block with the rank window
+// returns: false for layers outside [0, n_layer)
 bool llama_dist_owned(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_window, int32_t n_layer, int32_t il);
 
 // ownership check using a full cparams: distributed ranks use the cyclic layout, single-rank
 // contexts keep the plain [window_lo, window_hi) range
 struct llama_cparams;
+// what:    layer ownership check using the full context parameters
+// used by: KV memory filters, graph builders
+// does:    cyclic layout when n_world > 1, otherwise the plain [window_lo, window_hi) range
+// returns: true when the context builds layer il
 bool llama_cparams_owns_layer(const llama_cparams & cparams, int32_t il, int32_t n_layer);
 
 // layer range [lo, hi) a graph builds for this context; window_hi < 0 means n_layer.
 // asserts the range is non-empty and inside the model
+// what:    graph build range [lo, hi) of a context
+// used by: qwen-family graph builders (src/models/*.cpp)
+// does:    reads window_lo and window_hi (hi < 0 means n_layer) and asserts the range is valid
+// returns: lo and hi are outputs
 static inline void llama_dist_window_bounds(const llama_cparams & cparams, int32_t n_layer, int32_t & lo, int32_t & hi) {
     lo = cparams.window_lo;
     hi = cparams.window_hi < 0 ? n_layer : cparams.window_hi;
@@ -56,6 +81,10 @@ static inline void llama_dist_window_bounds(const llama_cparams & cparams, int32
 }
 
 // one wire message per ubatch (or a bare control message)
+// what:    one wire message of the ring: a ubatch meta, boundary hidden rows, or a control frame
+// used by: llama_dist_send, llama_dist_recv, decode_dist, process_ubatch_cyclic
+// does:    carries the batch view (tokens, pos, seq ids, logits), the KV ops to apply, the hidden rows and the stage index
+// returns: the struct is filled by the sender and read by the receiver
 struct llama_dist_msg {
     enum op_type : int32_t {
         OP_CLEAR = 0,
@@ -105,12 +134,28 @@ struct llama_dist_msg {
 struct llama_context;
 
 // socket lifecycle; bind failures abort with a hint about startup order (workers first)
+// what:    opens the ZeroMQ sockets of a distributed context and joins the ring
+// used by: llama_context ctor
+// does:    binds the data and signal sockets, connects to the neighbours, waits for the startup barrier
+// returns: aborts on socket failure
 void llama_dist_init(struct llama_context * ctx);
+// what:    closes the ring of a distributed context
+// used by: llama_context dtor
+// does:    sends a stop frame along the ring and closes the sockets and the liveness thread
+// returns: no return value
 void llama_dist_free(struct llama_context * ctx); // sends stop along the ring
 
 // blocking send of one message (key/value multipart frames)
+// what:    sends one ring message to the next rank
+// used by: decode_dist, process_ubatch_cyclic
+// does:    serializes the message into multipart frames and sends them on the data socket
+// returns: aborts when the send fails
 void llama_dist_send(struct llama_context * ctx, const llama_dist_msg & msg);
 
 // wait for one message; returns false when the ring was stopped or disconnected.
 // polls the data socket and the signal ring, so a killed master unblocks workers
+// what:    receives one ring message from the previous rank
+// used by: decode_dist, process_ubatch_cyclic
+// does:    polls the data and signal sockets, parses the frames into msg, answers liveness pings
+// returns: false when the ring was stopped or the socket disconnected
 bool llama_dist_recv(struct llama_context * ctx, llama_dist_msg & msg);

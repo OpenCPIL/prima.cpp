@@ -16,6 +16,10 @@ enum class dist_role : uint8_t {
     EXIT,      // no layers and nobody needs it on the path: the process leaves after the bcast
 };
 
+// what:    topology after weak-device removal
+// used by: common_dist_schedule_tables, common_dist_auto_schedule
+// does:    maps original ranks to worker, forwarder or exit roles and to compact compute ranks
+// returns: filled by plan_topology
 struct dist_topo {
     bool ok = false;
 
@@ -34,6 +38,10 @@ struct dist_topo {
 // with one worker left (the master alone) the ring is not needed: every other rank exits.
 // with two or more workers every removed rank is a forwarder, since the last worker sends to the next
 // original rank and that rank has to pass the frame on.
+// what:    plans the compact ring after the scheduler removed weak ranks
+// used by: common_dist_auto_schedule
+// does:    the master always stays; removed ranks become forwarders on the ring or leave when the master is alone
+// returns: dist_topo with ok = true when the plan is valid
 inline dist_topo plan_topology(uint32_t n_world, const uint32_t * lw, const uint32_t * ngl) {
     dist_topo t;
 

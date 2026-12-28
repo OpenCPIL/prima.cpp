@@ -130,6 +130,10 @@ static void measured_model(struct llama_model * model, struct llama_model_loader
     }
 }
 
+// what:    default context parameters for a distributed scheduler case
+// used by: every case of main()
+// does:    sets n_world, n_ctx, a small batch of 32 tokens, 4 threads, master priority 1.01 and the GPU flags
+// returns: the parameters, n_layer_window is filled by the case
 static llama_context_params sched_cparams(uint32_t n_world, uint32_t n_ctx) {
     auto cparams = llama_context_default_params();
 
@@ -147,6 +151,10 @@ static llama_context_params sched_cparams(uint32_t n_world, uint32_t n_ctx) {
     return cparams;
 }
 
+// what:    entry point of the scheduler unit test
+// used by: tests/smoke/prima-lp.sh (needs a 24-layer fixture model as the argument)
+// does:    runs the table cases with HiGHS or the proportional split and prints OK or the failure count
+// returns: 0 when all cases pass, 1 otherwise; skips when the metadata cannot be read
 int main(int argc, char ** argv) {
     std::string path = argc > 1 ? argv[1] : "../f16-llama-24l.gguf";
 

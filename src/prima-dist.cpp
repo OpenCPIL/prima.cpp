@@ -19,6 +19,10 @@
 
 // number of layers in one ring cycle: sum(n_layer_window). idle ranks (w = 0) are tolerated here;
 // llama_dist_compute_windows rejects them, the scheduler decides which ranks stay active
+// what:    sum of the window sizes of all ranks
+// used by: llama_dist_compute_windows, llama_dist_owned
+// does:    adds n_layer_window[r] over the ranks
+// returns: the cycle size S
 static uint32_t dist_cycle_size(const uint32_t * n_layer_window, uint32_t n_world) {
     uint32_t sum = 0;
     for (uint32_t r = 0; r < n_world; ++r) {
@@ -27,6 +31,10 @@ static uint32_t dist_cycle_size(const uint32_t * n_layer_window, uint32_t n_worl
     return sum;
 }
 
+// what:    computes the per-rank layer windows of cycle 0
+// used by: llama_context ctor
+// does:    see prima-dist.h
+// returns: see prima-dist.h
 bool llama_dist_compute_windows(
         const uint32_t * n_layer_window, uint32_t n_world, int32_t n_layer,
         llama_dist_windows * out, int32_t * n_cycles_out) {
@@ -67,6 +75,10 @@ bool llama_dist_compute_windows(
     return true;
 }
 
+// what:    window of one rank in one ring cycle
+// used by: process_ubatch_cyclic, decode_dist, tensor loader
+// does:    walks the ring from rank 1 and returns the rank block of the cycle
+// returns: the [lo, hi) range
 llama_dist_windows llama_dist_stage(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_window, int32_t cycle) {
     const uint32_t S = dist_cycle_size(n_layer_window, n_world);
 
@@ -87,6 +99,10 @@ llama_dist_windows llama_dist_stage(uint32_t rank, uint32_t n_world, const uint3
     return res;
 }
 
+// what:    layer ownership under the cyclic layout
+// used by: llama_cparams_owns_layer, tensor loader
+// does:    maps the layer to its cycle and block, compares the block with the rank window
+// returns: false outside [0, n_layer)
 bool llama_dist_owned(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_window, int32_t n_layer, int32_t il) {
     if (n_world <= 1 || il < 0 || il >= n_layer) {
         return n_world <= 1;
@@ -111,6 +127,10 @@ bool llama_dist_owned(uint32_t rank, uint32_t n_world, const uint32_t * n_layer_
     return false;
 }
 
+// what:    ownership check with full context parameters
+// used by: KV memory filters, graph builders
+// does:    cyclic layout when n_world > 1, plain window otherwise
+// returns: true when the layer is built here
 bool llama_cparams_owns_layer(const llama_cparams & cparams, int32_t il, int32_t n_layer) {
     if (cparams.n_world > 1) {
         return llama_dist_owned(cparams.rank, cparams.n_world, cparams.n_layer_window.data(), n_layer, il);
@@ -129,6 +149,10 @@ bool llama_cparams_owns_layer(const llama_cparams & cparams, int32_t il, int32_t
 #include <chrono>
 #include <thread>
 
+// what:    socket port of a rank
+// used by: llama_dist_init
+// does:    returns base_port + rank
+// returns: the port number
 static uint32_t map_rank_to_port(uint32_t rank, uint32_t base_port) {
     return base_port + rank;
 }
@@ -140,21 +164,37 @@ static uint32_t map_rank_to_port(uint32_t rank, uint32_t base_port) {
 // because the ranks load their windows after the master has started the ring
 static const int kDistPingMs = 1000;
 
+// what:    reads a timeout from the environment
+// used by: dist_idle_timeout
+// does:    parses the variable as seconds, falls back to def, at least 1 s
+// returns: the timeout
 static std::chrono::seconds dist_env_seconds(const char * name, int64_t def) {
     const char * v = getenv(name);
     return std::chrono::seconds(v && *v ? std::max<int64_t>(1, atoll(v)) : def);
 }
 
+// what:    receive timeout of the ring
+// used by: dist_idle_expired, dist_wait_ring
+// does:    startup timeout until the first ping returns, then the idle timeout (LLAMA_DIST_IDLE_TIMEOUT, 30 s)
+// returns: the timeout
 static std::chrono::seconds dist_idle_timeout(bool ring_seen) {
     static const std::chrono::seconds idle    = dist_env_seconds("LLAMA_DIST_IDLE_TIMEOUT", 30);
     static const std::chrono::seconds startup = dist_env_seconds("LLAMA_DIST_STARTUP_TIMEOUT", 600);
     return ring_seen ? idle : startup;
 }
 
+// what:    true when the ring was silent longer than the timeout
+// used by: the receive loop of llama_dist_recv
+// does:    compares now - last with dist_idle_timeout
+// returns: true on expiry
 static bool dist_idle_expired(bool ring_seen, std::chrono::steady_clock::time_point last) {
     return std::chrono::steady_clock::now() - last >= dist_idle_timeout(ring_seen);
 }
 
+// what:    liveness thread of the master
+// used by: llama_dist_init
+// does:    pushes a ping frame to the next rank every kDistPingMs until stop is set
+// returns: runs in its own thread
 static void dist_ping_loop(std::string endp, std::atomic<bool> * stop) {
     zmq::context_t zctx(1);
     zmq::socket_t  push(zctx, zmq::socket_type::push);
@@ -183,6 +223,10 @@ static void dist_ping_loop(std::string endp, std::atomic<bool> * stop) {
 // the master waits until its own ping came around the ring. a ping is only forwarded from inside
 // llama_dist_recv, which every worker reaches after its init drain, so no decode message can be
 // dropped by a peer that is still starting up
+// what:    start barrier: the master waits for its own ping to come back around the ring
+// used by: llama_dist_init on rank 0
+// does:    polls the data socket until the origin ping returns, aborts after the startup timeout
+// returns: returns when the ring closed
 static void dist_wait_ring(llama_context * ctx) {
     const auto t0 = std::chrono::steady_clock::now();
 
@@ -215,6 +259,10 @@ static void dist_wait_ring(llama_context * ctx) {
     }
 }
 
+// what:    opens the sockets and joins the ring of a distributed context
+// used by: llama_context ctor
+// does:    creates data and signal sockets, drains stale frames, starts the ping thread on rank 0, waits for the ring
+// returns: no value; aborts on socket failure
 void llama_dist_init(llama_context * ctx) {
     const llama_cparams & cparams = ctx->get_cparams();
 
@@ -288,6 +336,10 @@ void llama_dist_init(llama_context * ctx) {
             map_rank_to_port(rank, cparams.data_port), cparams.master_ip.c_str());
 }
 
+// what:    sends one multipart message
+// used by: llama_dist_send, the liveness thread
+// does:    calls zmq::send_multipart, aborts on error
+// returns: no value
 static void send_frames(zmq::socket_t & socket, std::vector<zmq::message_t> & msgs) {
     try {
         zmq::send_multipart(socket, msgs);
@@ -297,17 +349,29 @@ static void send_frames(zmq::socket_t & socket, std::vector<zmq::message_t> & ms
     }
 }
 
+// what:    appends a named frame
+// used by: llama_dist_send
+// does:    pushes the key and the payload as two frames
+// returns: no value
 static void add_kv(std::vector<zmq::message_t> & msgs, const char * key, const void * data, size_t size) {
     msgs.emplace_back(key, strlen(key));
     msgs.emplace_back(data, size);
 }
 
+// what:    appends an int vector as a named frame
+// used by: llama_dist_send
+// does:    skips empty vectors, otherwise calls add_kv
+// returns: no value
 static void add_vec(std::vector<zmq::message_t> & msgs, const char * key, const std::vector<int32_t> & v) {
     if (!v.empty()) {
         add_kv(msgs, key, v.data(), v.size() * sizeof(int32_t));
     }
 }
 
+// what:    sends one ring message
+// used by: decode_dist, process_ubatch_cyclic
+// does:    frames the meta fields, the KV ops and the hidden rows and sends them on the data socket; a stop message sends only the stop frame
+// returns: no value; aborts on a socket error
 void llama_dist_send(llama_context * ctx, const llama_dist_msg & msg) {
     std::vector<zmq::message_t> msgs;
 
@@ -349,6 +413,10 @@ void llama_dist_send(llama_context * ctx, const llama_dist_msg & msg) {
     send_frames(*ctx->dist_send, msgs);
 }
 
+// what:    reads a 32-bit integer from a frame
+// used by: llama_dist_recv
+// does:    copies the payload
+// returns: the value
 static int32_t u32_from(const zmq::message_t & m) {
     int32_t v = 0;
     GGML_ASSERT(m.size() == sizeof(v));
@@ -356,6 +424,10 @@ static int32_t u32_from(const zmq::message_t & m) {
     return v;
 }
 
+// what:    reads an int vector from a frame
+// used by: llama_dist_recv
+// does:    resizes dst and copies the payload
+// returns: no value
 static void vec_from(std::vector<int32_t> & dst, const zmq::message_t & m) {
     dst.resize(m.size() / sizeof(int32_t));
     if (!dst.empty()) {
@@ -363,6 +435,10 @@ static void vec_from(std::vector<int32_t> & dst, const zmq::message_t & m) {
     }
 }
 
+// what:    receives one ring message
+// used by: decode_dist, process_ubatch_cyclic
+// does:    polls the data and signal sockets, parses the frames into msg, forwards ping frames, applies the idle timeout
+// returns: false when the ring was stopped or disconnected, true otherwise
 bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
     const llama_cparams & cp = ctx->get_cparams();
     const uint32_t own_rank = cp.orig_world ? cp.orig_rank : cp.rank;
@@ -472,6 +548,10 @@ bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
     }
 }
 
+// what:    closes the ring of a distributed context
+// used by: llama_context dtor
+// does:    stops the liveness thread, sends stop along the ring, closes and deletes the sockets and the zmq context
+// returns: no value
 void llama_dist_free(llama_context * ctx) {
     if (ctx->dist_zctx == nullptr) {
         return;
@@ -511,6 +591,10 @@ void llama_dist_free(llama_context * ctx) {
 // ports: reports flow downstream->upstream on data_port+64+r, assignments flow
 // master->workers on data_port+128+r. one-shot sockets, linger 0, closed at exit
 //
+// what:    relays the ring for a rank removed by the scheduler
+// used by: llama_context_params from the CLI when the rank has no layers
+// does:    forwards data and signal frames between the original neighbours until a stop frame passes or the previous rank leaves
+// returns: false on a socket error
 bool prima_dist_relay(const llama_context_params * cparams) {
     const uint32_t rank      = cparams->orig_world ? cparams->orig_rank  : cparams->rank;
     const uint32_t n_world   = cparams->orig_world ? cparams->orig_world : cparams->n_world;
@@ -589,6 +673,10 @@ bool prima_dist_relay(const llama_context_params * cparams) {
     }
 }
 
+// what:    proportional layer split from measured decode speeds
+// used by: common_init_from_params when no -lw is given and HiGHS is off
+// does:    exchanges the speeds over the ring, computes contiguous layer counts on the master with the shared-KV rule, fills cparams
+// returns: no value; cparams->n_layer_window is set on every rank
 void prima_dist_negotiate_windows(const llama_model * model, llama_context_params * cparams, double tps) {
     const uint32_t world = cparams->n_world;
     const uint32_t rank  = cparams->rank;
@@ -739,6 +827,10 @@ void prima_dist_negotiate_windows(const llama_model * model, llama_context_param
 // on data_port+64, the layer table flows master -> worker along the ring on data_port+128+r.
 // libllama never looks inside the profile blob, it only moves bytes
 //
+// what:    gathers the serialized device profiles on the master
+// used by: common_dist_auto_schedule
+// does:    every rank sends its blob; rank 0 receives the blobs of the others into out[]/sizes[]
+// returns: 0 on success; out[] is malloc-ed on rank 0 and freed by the caller
 int prima_dist_gather_device_info(const llama_context_params * cparams,
                                   const uint8_t * blob, size_t blob_size,
                                   uint8_t * out[LLAMA_MAX_WORLD], size_t sizes[LLAMA_MAX_WORLD]) {
@@ -813,6 +905,10 @@ int prima_dist_gather_device_info(const llama_context_params * cparams,
 }
 
 // wire format of the table message: world * uint32 windows, world * uint32 gpu layers
+// what:    broadcasts the scheduler table along the ring
+// used by: common_dist_auto_schedule
+// does:    rank 0 sends the windows and GPU layers; the others receive, forward and store them in cparams
+// returns: 0 on success
 int prima_dist_bcast_layer_setup(llama_context_params * cparams,
                                 const uint32_t n_layer_window[LLAMA_MAX_WORLD],
                                 const uint32_t n_gpu_layers[LLAMA_MAX_WORLD]) {
@@ -877,6 +973,10 @@ int prima_dist_bcast_layer_setup(llama_context_params * cparams,
 
 #else // LLAMA_USE_ZMQ
 
+// what:    aborts a ring entry point in a build without libzmq
+// used by: the stub definitions below
+// does:    aborts with a message that the build has no libzmq
+// returns: does not return
 static void llama_dist_no_zmq(const char * func) {
     GGML_ABORT("%s: libllama was built without libzmq - distributed inference (world > 1) is unavailable\n",
             func);

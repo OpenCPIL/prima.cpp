@@ -21,6 +21,10 @@
 #include <memory>
 #include <vector>
 
+// what:    scheduler for one ring stage
+// used by: process_ubatch_cyclic
+// does:    creates a child scheduler that shares the compute buffers of the main scheduler
+// returns: the new scheduler
 ggml_backend_sched_ptr llama_context::dist_stage_sched_new() {
     // share the compute buffers with the main scheduler - on Vulkan a second independent scheduler
     //   re-packs the quantized weights into its own buffers and the graphs then race over the
@@ -38,6 +42,10 @@ ggml_backend_sched_ptr llama_context::dist_stage_sched_new() {
 
 // run one ring stage on the dedicated scheduler/result of slot si - always rebuilds the graph,
 // the alternating windows of the cyclic walk make reuse bookkeeping useless (see dist_stage_ctx)
+// what:    runs one ring stage on its own scheduler and result
+// used by: process_ubatch_cyclic
+// does:    rebuilds the stage graph for the current window, allocates it and computes it synchronously
+// returns: the stage result, or nullptr with ret set on failure
 llm_graph_result * llama_context::process_ubatch_stage(const llama_ubatch & ubatch, llm_graph_type gtype,
         llama_memory_context_i * mctx, ggml_status & ret, size_t si, bool apply_mem) {
     GGML_ASSERT(si < dist_stage.size());
@@ -106,10 +114,18 @@ llm_graph_result * llama_context::process_ubatch_stage(const llama_ubatch & ubat
     return res;
 }
 
+// what:    marks an internal decode as local
+// used by: decode warmup and profiling runs
+// does:    while set, decode and the memory entry points do not use the ring
+// returns: no value
 void prima_dist_set_local(llama_context * ctx, bool value) {
     ctx->dist_local = value;
 }
 
+// what:    measures the decode speed of a context
+// used by: common_dist_auto_schedule and the proportional split
+// does:    prefills n_prefill tokens, then decodes n_measure single tokens and times them locally
+// returns: tokens per second, 0 on failure
 double prima_profile_decode_tps(llama_context * ctx, int32_t n_prefill, int32_t n_measure) {
     if (!ctx || n_prefill < 1 || n_measure < 1) {
         return 0.0;
@@ -182,15 +198,27 @@ double prima_profile_decode_tps(llama_context * ctx, int32_t n_prefill, int32_t 
     return t1 > t0 ? (double) n_measure * 1e6 / (double) (t1 - t0) : 0.0;
 }
 
+// what:    asks a worker blocked in the serve loop to return
+// used by: signal handlers of the worker
+// does:    sets the atomic stop flag
+// returns: no value
 void prima_dist_stop(llama_context * ctx) {
     ctx->dist_stop.store(true);
 }
 
+// what:    true for the dual-input archs (gemma4 PLE)
+// used by: decode_dist, process_ubatch_cyclic
+// does:    these archs need token ids next to the hidden rows on every stage
+// returns: true for gemma4
 static bool llama_dist_arch_dual(const llama_model & model) {
     // gemma4 PLE is token-derived, so non-prefix windows must carry token ids together with the hidden
     return model.arch == LLM_ARCH_GEMMA4 || model.arch == LLM_ARCH_GEMMA4_ASSISTANT;
 }
 
+// what:    copies the boundary hidden rows of a stage to the host
+// used by: process_ubatch_cyclic
+// does:    reads the layer-input tensor at lid into dst
+// returns: no value; dst holds n_tokens rows
 void llama_context::extract_stage_hidden(const llm_graph_result * res, int32_t lid, int64_t n_tokens, std::vector<float> & dst) {
     ggml_tensor * t = res->get_layer_inp(lid);
     GGML_ASSERT(t != nullptr && "cyclic stage boundary tensor is null");
@@ -208,6 +236,10 @@ void llama_context::extract_stage_hidden(const llm_graph_result * res, int32_t l
 // pipelined ring prefetch (upstream prima.cpp --prefetch/--force): while a rank waits for the next
 // ring message, hint the mmap-backed weights of the stage it is about to run into the page cache.
 // no-op when the weights were read privately (--mmap off: they are already resident) or off-ring
+// what:    prefetches the mmap pages of a stage block into the page cache
+// used by: process_ubatch_cyclic, decode_dist (worker)
+// does:    posix_madvise(WILLNEED) on the tensors of the stage, optional touch with --force; no-op without mmap or outside a ring
+// returns: no value
 void llama_context::dist_prefetch_stage(int32_t cc) {
     if (!cparams.dist_prefetch || cparams.n_world <= 1) {
         return;
@@ -320,6 +352,10 @@ void llama_context::dist_prefetch_stage(int32_t cc) {
 //
 // the meta fields of the in-flight chunk (dist_msg_cur) ride along every message so any stage
 // can rebuild the batch view; ops/hello are consumed with the first message in decode_dist
+// what:    computes all stages of one ubatch on this rank
+// used by: decode (n_cycles > 1)
+// does:    walks the rank stage blocks, receives and sends the boundary hidden rows between the stages
+// returns: the last stage result (logits on the master), or nullptr with ret set
 llm_graph_result * llama_context::process_ubatch_cyclic(
         const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
     const uint32_t rank     = cparams.rank;
@@ -484,6 +520,10 @@ llm_graph_result * llama_context::process_ubatch_cyclic(
     return res;
 }
 
+// what:    decode of a batch over the ring
+// used by: llama_context::decode when n_world > 1
+// does:    the master splits the batch into ubatch chunks, sends the meta and the ops, and decodes its own layers; a worker serves the ring until stop
+// returns: 0 on success, negative on error
 int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
     const uint32_t n_world = cparams.n_world;
     const uint32_t rank    = cparams.rank;
