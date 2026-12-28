@@ -299,3 +299,25 @@ Upstream worktree `../llama-poc`, branch `poc/window` @ `ff364616a`
      the Vulkan device profile (flops / read-vram / mem-copy probes, each
      creates and frees backends). not fixed yet; tier scripts/smoke/v120-lp-vk.sh
      is red and stays red until this is resolved.
+
+   final status of stage 5 (commit after 3ee475e):
+   - LP allocation loop: the crash (SIGSEGV in the final print) is fixed. When
+     no device can be forced into M4 the allocation is accepted; an empty
+     solution returns to the fallback. Found with the core dump (coredumpctl +
+     disassembly of the faulting load), not with the Vulkan path, as it turned
+     out. Unit test covers the single-GPU-rank case.
+   - profiler: a missing fio no longer kills the rank (falls back to
+     conservative disk speeds, warns). srv1 had no fio: installed via pacman.
+   - tiers, all green: v120-lp (HiGHS and no-HiGHS), v120-lp-vk (Vulkan master,
+     3 cases, no crash/stall), v120-cycles, v120-prefetch, v120-window-archs,
+     v120-world2-local, v120-world2-hetero (Vulkan master, -lw), v120-server-local,
+     v120-world2-cross-auto (host2 master + srv1 worker, real network).
+   - what the tiers do NOT prove yet:
+     * the LP never picks GPU layers for this model on the RX 550 (the master
+       keeps 0 GPU layers), so the -gm / -ngl knobs are wired but not shown to
+       change the split on real hardware. Reported as "not exercised", not OK.
+     * in practice the LP drops the one-layer worker in most auto runs
+       (HiGHS build, cross-machine too), so the speed fallback carries the
+       split; device removal proper is stage 6.
+     * the speed fallback ignores -k (see above).
+     * server-extra was not re-run after the LP changes; it runs before PR.

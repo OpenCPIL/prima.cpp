@@ -2473,8 +2473,19 @@ void llama_profile_device(
     }
     n_flops->inp_embd_ms = device_inp_embd_delay(model, inp_embd_dtype, 1, n_threads);
 
-    device_disk_seq_bw(&dev_info->disk.read_seq_bw, &dev_info->disk.write_seq_bw, n_threads);
-    device_disk_rnd_bw(&dev_info->disk.read_rnd_bw, &dev_info->disk.write_rnd_bw, n_threads);
+    // fio is needed for the disk numbers; without it the rank still joins with a conservative
+    // estimate instead of aborting the whole ring
+    try {
+        device_disk_seq_bw(&dev_info->disk.read_seq_bw, &dev_info->disk.write_seq_bw, n_threads);
+        device_disk_rnd_bw(&dev_info->disk.read_rnd_bw, &dev_info->disk.write_rnd_bw, n_threads);
+    } catch (const std::exception & e) {
+        LOG_WRN("%s: disk benchmark failed (%s), using conservative disk speeds (install fio for accurate numbers)\n",
+                __func__, e.what());
+        dev_info->disk.read_seq_bw  = 0.2f;
+        dev_info->disk.write_seq_bw = 0.2f;
+        dev_info->disk.read_rnd_bw  = 0.05f;
+        dev_info->disk.write_rnd_bw = 0.05f;
+    }
 
     dev_info->gpu_support.metal         = device_has_metal();
     dev_info->gpu_support.cuda          = device_has_cuda();
