@@ -451,10 +451,17 @@ llm_graph_result * llama_context::process_ubatch_cyclic(
 
             if (cc == 0) {
                 // the stage-0 input arrived with the chunk meta (empty for rank 1's tokens)
-                GGML_ASSERT(msg_in->hidden.size() == (msg_in->n_tokens - prev_off)*(size_t) n_embd ||
-                            msg_in->hidden.size() == msg_in->n_tokens*(size_t) n_embd);
+                const size_t tok_n = msg_in->n_tokens;
 
-                const size_t off = msg_in->hidden.size() == msg_in->n_tokens*(size_t) n_embd ? prev_off : 0;
+                if (prev_off > tok_n || !(msg_in->hidden.size() == (tok_n - prev_off)*(size_t) n_embd ||
+                            msg_in->hidden.size() == tok_n*(size_t) n_embd)) {
+                    LLAMA_LOG_ERROR("%s: rank %u hidden rows %zu do not match the chunk rows\n",
+                            __func__, rank, msg_in->hidden.size());
+                    ret = GGML_STATUS_FAILED;
+                    return nullptr;
+                }
+
+                const size_t off = msg_in->hidden.size() == tok_n*(size_t) n_embd ? prev_off : 0;
 
                 src      = const_cast<float *>(msg_in->hidden.data() + off*n_embd);
                 src_size = msg_in->hidden.size() - off*n_embd;
@@ -630,18 +637,34 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
                 break;
             }
 
+            const llama_dist_msg_limits lim = {
+                cparams.n_ubatch,
+                model.hparams.n_pos_per_embd(),
+                cparams.n_seq_max,
+                (uint32_t) n_embd,
+                (uint32_t) cparams.n_cycles,
+                LLAMA_DIST_MAX_OPS,
+            };
+
+            if (const char * why = llama_dist_msg_check(msg, lim)) {
+                LLAMA_LOG_ERROR("%s: rank %u bad ring message: %s\n", __func__, rank, why);
+                rc = -1;
+                break;
+            }
+
             if (msg.hello) {
-                GGML_ASSERT(msg.world == (int32_t) n_world && "n_world mismatch between ranks");
-                GGML_ASSERT(msg.n_ctx == (int32_t) cparams.n_ctx && "n_ctx mismatch between ranks");
-                GGML_ASSERT(msg.n_ubatch == (int32_t) cparams.n_ubatch && "n_ubatch mismatch between ranks");
-                GGML_ASSERT(msg.n_layer == (int32_t) model.hparams.n_layer() && "model mismatch between ranks");
-                GGML_ASSERT(msg.n_embd == n_embd && "model mismatch between ranks");
-                GGML_ASSERT(msg.cycles == cparams.n_cycles && "n_cycles mismatch between ranks");
+                if (msg.world != (int32_t) n_world || msg.n_ctx != (int32_t) cparams.n_ctx ||
+                        msg.n_ubatch != (int32_t) cparams.n_ubatch || msg.n_layer != (int32_t) model.hparams.n_layer() ||
+                        msg.n_embd != n_embd || msg.cycles != cparams.n_cycles) {
+                    LLAMA_LOG_ERROR("%s: rank %u hello mismatch: world %d/%u ctx %d/%u ubatch %d/%u layer %d/%d embd %d/%d cycles %d/%d\n",
+                            __func__, rank, msg.world, n_world, msg.n_ctx, cparams.n_ctx, msg.n_ubatch, cparams.n_ubatch,
+                            msg.n_layer, model.hparams.n_layer(), msg.n_embd, n_embd, msg.cycles, cparams.n_cycles);
+                    rc = -1;
+                    break;
+                }
             }
 
             apply_ops(msg);
-
-            GGML_ASSERT(msg.stage >= 0 && msg.stage < cparams.n_cycles && "ring cycle out of range");
 
             // cyclic piped-ring: this message drives the rank's block of ring cycle msg.stage
             const llama_dist_windows st = llama_dist_stage(rank, n_world, cparams.n_layer_window.data(), msg.stage);
@@ -651,8 +674,10 @@ int llama_context::decode_dist(const llama_batch_ext & batch_inp) {
 
             const bool first_stage = st.lo == 0;
 
-            if (!first_stage) {
-                GGML_ASSERT(msg.hidden.size() == (size_t) msg.n_tokens*n_embd && "hidden rows do not match");
+            if (!first_stage && msg.hidden.size() != (size_t) msg.n_tokens*n_embd) {
+                LLAMA_LOG_ERROR("%s: rank %u hidden rows %zu != %zu\n", __func__, rank, msg.hidden.size(), (size_t) msg.n_tokens*n_embd);
+                rc = -1;
+                break;
             }
 
             dist_batch db;

@@ -131,6 +131,72 @@ struct llama_dist_msg {
     uint8_t  stop = 0;    // graceful shutdown, forwarded along the ring
 };
 
+// what:    local limits a received ring message is checked against
+// used by: llama_dist_msg_check, decode_dist
+// does:    carries the receiver's batch shape and ring geometry
+// returns: the struct is filled by the receiver from its cparams and model
+struct llama_dist_msg_limits {
+    uint32_t n_ubatch;   // max tokens in one message
+    uint32_t n_pos;      // positions per token (n_pos_per_embd)
+    uint32_t n_seq_max;  // max sequence ids per token
+    uint32_t n_embd;     // hidden row width in floats
+    uint32_t n_cycles;   // ring cycles per chunk
+    uint32_t max_ops;    // max KV ops in one message
+};
+
+// how many KV ops one received message may carry
+static const uint32_t LLAMA_DIST_MAX_OPS = 1024;
+
+// what:    checks the batch fields of a received ring message against the local limits
+// used by: decode_dist (worker loop)
+// does:    verifies the token, position, sequence, logits, hidden and op sizes and the stage range; peers are not trusted
+// returns: nullptr when the message is valid, otherwise a short reason
+static inline const char * llama_dist_msg_check(const llama_dist_msg & msg, const llama_dist_msg_limits & lim) {
+    if (msg.n_tokens == 0 || msg.n_tokens > lim.n_ubatch) {
+        return "n_tokens out of range";
+    }
+    if (msg.tokens.size() != msg.n_tokens) {
+        return "tokens size mismatch";
+    }
+    if (msg.pos.size() != (size_t) lim.n_pos * msg.n_tokens) {
+        return "pos size mismatch";
+    }
+    if (msg.n_seq_id.size() != msg.n_tokens) {
+        return "n_seq_id size mismatch";
+    }
+    size_t total = 0;
+    for (const int32_t n : msg.n_seq_id) {
+        if (n < 1 || (uint32_t) n > lim.n_seq_max) {
+            return "n_seq_id out of range";
+        }
+        total += (size_t) n;
+    }
+    if (total != msg.seq_id.size()) {
+        return "seq_id size mismatch";
+    }
+    if (msg.logits.size() != msg.n_tokens) {
+        return "logits size mismatch";
+    }
+    if (!msg.hidden.empty()) {
+        if (lim.n_embd == 0 || msg.hidden.size() % lim.n_embd != 0 ||
+                msg.hidden.size() > (size_t) msg.n_tokens * lim.n_embd) {
+            return "hidden size mismatch";
+        }
+    }
+    if (msg.ops.size() > lim.max_ops) {
+        return "too many ops";
+    }
+    for (const auto & op : msg.ops) {
+        if (op.type < llama_dist_msg::OP_CLEAR || op.type > llama_dist_msg::OP_SEQ_DIV) {
+            return "op type out of range";
+        }
+    }
+    if (msg.stage < 0 || (uint32_t) msg.stage >= lim.n_cycles) {
+        return "stage out of range";
+    }
+    return nullptr;
+}
+
 struct llama_context;
 
 // socket lifecycle; bind failures abort with a hint about startup order (workers first)

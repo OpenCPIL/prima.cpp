@@ -11,6 +11,7 @@
 #include "llama-impl.h"
 #include "llama-context.h"
 #include "llama-cparams.h"
+#include "llama-model.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -415,24 +416,29 @@ void llama_dist_send(llama_context * ctx, const llama_dist_msg & msg) {
 
 // what:    reads a 32-bit integer from a frame
 // used by: llama_dist_recv
-// does:    copies the payload
-// returns: the value
-static int32_t u32_from(const zmq::message_t & m) {
-    int32_t v = 0;
-    GGML_ASSERT(m.size() == sizeof(v));
+// does:    copies the payload when the frame has exactly one int32
+// returns: true on success; false when the frame size is wrong
+static bool u32_from(const zmq::message_t & m, int32_t & v) {
+    if (m.size() != sizeof(v)) {
+        return false;
+    }
     std::memcpy(&v, m.data(), sizeof(v));
-    return v;
+    return true;
 }
 
 // what:    reads an int vector from a frame
 // used by: llama_dist_recv
-// does:    resizes dst and copies the payload
-// returns: no value
-static void vec_from(std::vector<int32_t> & dst, const zmq::message_t & m) {
+// does:    checks the payload is whole int32 values within max_elems, then resizes dst and copies
+// returns: true on success; false when the frame size is wrong or too large
+static bool vec_from(std::vector<int32_t> & dst, const zmq::message_t & m, size_t max_elems) {
+    if (m.size() % sizeof(int32_t) != 0 || m.size() / sizeof(int32_t) > max_elems) {
+        return false;
+    }
     dst.resize(m.size() / sizeof(int32_t));
     if (!dst.empty()) {
         std::memcpy(dst.data(), m.data(), m.size());
     }
+    return true;
 }
 
 // what:    receives one ring message
@@ -441,7 +447,10 @@ static void vec_from(std::vector<int32_t> & dst, const zmq::message_t & m) {
 // returns: false when the ring was stopped or disconnected, true otherwise
 bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
     const llama_cparams & cp = ctx->get_cparams();
+    const llama_hparams & hp = ctx->get_model().hparams;
     const uint32_t own_rank = cp.orig_world ? cp.orig_rank : cp.rank;
+    const uint32_t n_pos    = hp.n_pos_per_embd();
+    const uint32_t n_embd   = (uint32_t) hp.n_embd;
     auto t_last = std::chrono::steady_clock::now();
 
     while (true) {
@@ -502,46 +511,79 @@ bool llama_dist_recv(llama_context * ctx, llama_dist_msg & msg) {
             return false;
         }
 
-        GGML_ASSERT(msgs[0].to_string() == "decode");
+        if (msgs[0].to_string() != "decode" || (msgs.size() - 1) % 2 != 0) {
+            LLAMA_LOG_ERROR("%s: malformed ring message: bad command or frame count\n", __func__);
+            return false;
+        }
 
         msg = llama_dist_msg();
 
-        for (size_t i = 1; i + 1 < msgs.size(); i += 2) {
+        bool ok = true;
+
+        for (size_t i = 1; ok && i + 1 < msgs.size(); i += 2) {
             const std::string key  = msgs[i].to_string();
             zmq::message_t  & data = msgs[i + 1];
 
-            if      (key == "n_tokens") { msg.n_tokens = (uint32_t) u32_from(data); }
-            else if (key == "tokens")   { vec_from(msg.tokens, data); }
-            else if (key == "pos")      { vec_from(msg.pos, data); }
-            else if (key == "n_seq_id") { vec_from(msg.n_seq_id, data); }
-            else if (key == "seq_id")   { vec_from(msg.seq_id, data); }
-            else if (key == "chunk")    { msg.chunk = u32_from(data); }
-            else if (key == "stage")    { msg.stage = u32_from(data); }
+            if (key == "n_tokens") {
+                int32_t v = 0;
+                ok = u32_from(data, v) && v > 0 && (uint32_t) v <= cp.n_ubatch;
+                msg.n_tokens = (uint32_t) v;
+            }
+            else if (key == "tokens")   { ok = vec_from(msg.tokens,   data, cp.n_ubatch); }
+            else if (key == "pos")      { ok = vec_from(msg.pos,      data, (size_t) cp.n_ubatch * n_pos); }
+            else if (key == "n_seq_id") { ok = vec_from(msg.n_seq_id, data, cp.n_ubatch); }
+            else if (key == "seq_id")   { ok = vec_from(msg.seq_id,   data, (size_t) cp.n_ubatch * cp.n_seq_max); }
+            else if (key == "chunk")    { ok = u32_from(data, msg.chunk); }
+            else if (key == "stage")    { ok = u32_from(data, msg.stage); }
             else if (key == "logits") {
-                msg.logits.resize(data.size());
-                std::memcpy(msg.logits.data(), data.data(), data.size());
+                ok = data.size() <= cp.n_ubatch;
+                if (ok) {
+                    msg.logits.resize(data.size());
+                    if (!msg.logits.empty()) {
+                        std::memcpy(msg.logits.data(), data.data(), data.size());
+                    }
+                }
             }
             else if (key == "hidden") {
-                msg.hidden.resize(data.size() / sizeof(float));
-                std::memcpy(msg.hidden.data(), data.data(), data.size());
+                ok = data.size() % sizeof(float) == 0 &&
+                        data.size() / sizeof(float) <= (size_t) cp.n_ubatch * n_embd;
+                if (ok) {
+                    msg.hidden.resize(data.size() / sizeof(float));
+                    if (!msg.hidden.empty()) {
+                        std::memcpy(msg.hidden.data(), data.data(), data.size());
+                    }
+                }
             }
             else if (key == "ops") {
-                msg.ops.resize(data.size() / sizeof(llama_dist_msg::op));
-                std::memcpy(msg.ops.data(), data.data(), data.size());
+                ok = data.size() % sizeof(llama_dist_msg::op) == 0 &&
+                        data.size() / sizeof(llama_dist_msg::op) <= LLAMA_DIST_MAX_OPS;
+                if (ok) {
+                    msg.ops.resize(data.size() / sizeof(llama_dist_msg::op));
+                    if (!msg.ops.empty()) {
+                        std::memcpy(msg.ops.data(), data.data(), data.size());
+                    }
+                }
             }
             else if (key == "hello") { msg.hello = 1; }
             else if (key == "hello_params") {
-                GGML_ASSERT(data.size() == 7 * sizeof(int32_t));
-                int32_t p[7];
-                std::memcpy(p, data.data(), sizeof(p));
-                msg.n_ctx    = p[0];
-                msg.n_batch  = p[1];
-                msg.n_ubatch = p[2];
-                msg.n_layer  = p[3];
-                msg.n_embd   = p[4];
-                msg.world    = p[5];
-                msg.cycles   = p[6];
+                ok = data.size() == 7 * sizeof(int32_t);
+                if (ok) {
+                    int32_t p[7];
+                    std::memcpy(p, data.data(), sizeof(p));
+                    msg.n_ctx    = p[0];
+                    msg.n_batch  = p[1];
+                    msg.n_ubatch = p[2];
+                    msg.n_layer  = p[3];
+                    msg.n_embd   = p[4];
+                    msg.world    = p[5];
+                    msg.cycles   = p[6];
+                }
             }
+        }
+
+        if (!ok) {
+            LLAMA_LOG_ERROR("%s: malformed ring message: bad frame payload or size\n", __func__);
+            return false;
         }
 
         return true;
