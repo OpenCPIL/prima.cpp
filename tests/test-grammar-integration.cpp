@@ -2,18 +2,25 @@
 #undef NDEBUG
 #endif
 
-#include "unicode.h"
-#include "llama-grammar.h"
 #include "json-schema-to-grammar.h"
+
+#include "../src/unicode.h"
+#include "../src/llama-grammar.h"
+
+#include "json.h"
 
 #include <cassert>
 #include <string>
 #include <vector>
 
-using json = nlohmann::ordered_json;
+using json = common_json;
+
+static llama_grammar * build_grammar_with_root(const std::string & grammar_str, const char * grammar_root) {
+    return llama_grammar_init_impl(nullptr, grammar_str.c_str(), grammar_root, false, nullptr, 0, nullptr, 0);
+}
 
 static llama_grammar * build_grammar(const std::string & grammar_str) {
-    return llama_grammar_init_impl(nullptr, grammar_str.c_str(), "root");
+    return build_grammar_with_root(grammar_str, "root");
 }
 
 static bool test_build_grammar_fails(const std::string & grammar_str) {
@@ -29,21 +36,99 @@ static bool test_build_grammar_fails(const std::string & grammar_str) {
     return grammar_fails;
 }
 
+struct token_and_piece {
+    llama_token token;
+    std::string piece;
+};
+
+// token() encodes a token and its piece as a 0xff marker, the ID in big-endian order, the piece length, and the piece.
+static std::string token(llama_token id, const std::string & piece) {
+    return std::string{
+        static_cast<char>(0xff),
+        static_cast<char>((id >> 24) & 0xff),
+        static_cast<char>((id >> 16) & 0xff),
+        static_cast<char>((id >> 8) & 0xff),
+        static_cast<char>(id & 0xff),
+        static_cast<char>(piece.size())
+    } + piece;
+}
+
+// token() without a piece encodes a token whose piece is its <[id]> spelling.
+static std::string token(llama_token id) {
+    return token(id, "<[" + std::to_string(id) + "]>");
+}
+
+// parse_tokens() parses the token encodes above and UTF-8 text.
+static std::vector<token_and_piece> parse_tokens(const std::string & input) {
+    std::vector<token_and_piece> result;
+    result.reserve(input.size());
+    size_t offset = 0;
+    while (offset < input.size()) {
+        try {
+            if (static_cast<unsigned char>(input[offset]) == 0xff) {
+                if (offset + 6 > input.size()) {
+                    throw std::runtime_error("not enough bytes for token id");
+                }
+                uint32_t val =
+                    (static_cast<unsigned char>(input[offset + 1]) << 24) |
+                    (static_cast<unsigned char>(input[offset + 2]) << 16) |
+                    (static_cast<unsigned char>(input[offset + 3]) << 8)  |
+                    (static_cast<unsigned char>(input[offset + 4]));
+                size_t len = static_cast<unsigned char>(input[offset + 5]);
+                if (offset + 6 + len > input.size()) {
+                    throw std::runtime_error("not enough bytes for token piece");
+                }
+                result.push_back({static_cast<llama_token>(val), input.substr(offset + 6, len)});
+                offset += 6 + len;
+            } else {
+                uint32_t cpt = unicode_cpt_from_utf8(input, offset);
+                result.push_back({0, unicode_cpt_to_utf8(cpt)});
+            }
+        } catch (const std::invalid_argument & /*ex*/) {
+            // Silently ignore invalid UTF-8 input to avoid leaking the exception beyond llama_tokenize
+            ++offset;
+            result.push_back({0, unicode_cpt_to_utf8(0xFFFD)}); // replacement character
+        }
+    }
+    return result;
+}
+
+// Returns true if the sampler mask allows the token. The mask rejects a token only when every stack rejects it.
+static bool mask_allows(llama_grammar * grammar, const token_and_piece & in) {
+    const auto decoded = llama_grammar_decode_utf8(in.piece, grammar->partial_utf8);
+
+    llama_grammar_candidates rejects = { { 0, decoded.first.data(), decoded.second, in.token, llama_grammar_is_opaque(*grammar, in.token) } };
+    for (const auto & stack : llama_grammar_get_stacks(grammar)) {
+        rejects = llama_grammar_reject_candidates_for_stack(llama_grammar_get_rules(grammar), stack, rejects);
+    }
+    return rejects.empty();
+}
+
 static bool match_string(const std::string & input, llama_grammar * grammar) {
-    const auto cpts = unicode_cpts_from_utf8(input);
+    const auto parsed = parse_tokens(input);
 
-    const llama_grammar_rules  & rules      = llama_grammar_get_rules (grammar);
-          llama_grammar_stacks & stacks_cur = llama_grammar_get_stacks(grammar);
+    auto & stacks_cur = llama_grammar_get_stacks(grammar);
 
-    for (const auto & cpt : cpts) {
-        const llama_grammar_stacks stacks_prev = llama_grammar_get_stacks(grammar); // copy
+    for (const auto & in : parsed) {
+        const bool allowed = mask_allows(grammar, in);
 
-        llama_grammar_accept(rules, stacks_prev, cpt, stacks_cur);
+        // the mask decides what can be sampled, so it has to agree with what accepting the token does
+        try {
+            llama_grammar_accept_token(*grammar, in.token, in.piece);
+        } catch (const std::runtime_error & /*e*/) {
+            if (allowed) {
+                fprintf(stderr, "❌ (token %d \"%s\" is allowed by the mask but not accepted)\n", in.token, in.piece.c_str());
+            }
+            assert(!allowed);
 
-        if (stacks_cur.empty()) {
             // no stacks means that the grammar failed to match at this point
             return false;
         }
+
+        if (!allowed) {
+            fprintf(stderr, "❌ (token %d \"%s\" is masked but accepted)\n", in.token, in.piece.c_str());
+        }
+        assert(allowed);
     }
 
     for (const auto & stack : stacks_cur) {
@@ -63,7 +148,8 @@ static void test(const std::string & test_desc, const std::string & grammar_str,
     auto * grammar = build_grammar(grammar_str);
 
     // Save the original grammar stacks so that we can reset after every new string we want to test
-    const llama_grammar_stacks stacks_org = llama_grammar_get_stacks(grammar);
+    const llama_grammar_stacks stacks_org = llama_grammar_get_stacks(grammar); // copy
+    const llama_partial_utf8   partial_org = grammar->partial_utf8;
 
     llama_grammar_stacks & stacks_cur = llama_grammar_get_stacks(grammar);
 
@@ -103,6 +189,7 @@ static void test(const std::string & test_desc, const std::string & grammar_str,
 
         // Reset the grammar stacks
         stacks_cur = stacks_org;
+        grammar->partial_utf8 = partial_org;
     }
 
     fprintf(stderr, "  🟠 Invalid strings:\n");
@@ -123,6 +210,7 @@ static void test(const std::string & test_desc, const std::string & grammar_str,
 
         // Reset the grammar stacks
         stacks_cur = stacks_org;
+        grammar->partial_utf8 = partial_org;
     }
 
     // Clean up allocated memory
@@ -132,10 +220,23 @@ static void test_grammar(const std::string & test_desc, const std::string & gram
     test(test_desc + ". Grammar: " + grammar_str, grammar_str, passing_strings, failing_strings);
 }
 static void test_schema(const std::string & test_desc, const std::string & schema_str, const std::vector<std::string> & passing_strings, const std::vector<std::string> & failing_strings) {
-    test(test_desc + ". Schema: " + schema_str, json_schema_to_grammar(json::parse(schema_str)), passing_strings, failing_strings);
+    test(test_desc + ". Schema: " + schema_str, json_schema_to_grammar(json::parse(schema_str), true), passing_strings, failing_strings);
 }
 
 static void test_simple_grammar() {
+    test_grammar(
+        "left factor leading empty suffix",
+        "root ::= \"ab\" | \"abc\" | \"abd\" | \"abe\"",
+        {"ab", "abc", "abd", "abe"}, {"", "a", "abb", "abcc"});
+    test_grammar(
+        "left factor middle empty suffix",
+        "root ::= \"abc\" | \"ab\" | \"abd\" | \"abe\"",
+        {"ab", "abc", "abd", "abe"}, {"", "a", "abb", "abcc"});
+    test_grammar(
+        "left factor recursive references",
+        "root ::= \"ok\" | choice\nchoice ::= a | b | c | d\na ::= \"x\" a\nb ::= \"x\" b\nc ::= \"x\" c\nd ::= \"x\" d",
+        {"ok"}, {"", "x", "xx", "okx"});
+
     test_schema(
         "min 0",
         R"""({
@@ -302,6 +403,30 @@ static void test_simple_grammar() {
         }
     );
     test_schema(
+        "min 1 max 900719925474091",
+        // Schema
+        R"""({
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 900719925474091
+        })""",
+        // Passing strings
+        {
+            "1",
+            "2",
+            "10",
+            "900719925474090",
+            "900719925474091",
+        },
+        // Failing strings
+        {
+            "0",
+            "01",
+            "900719925474092",
+            "9007199254740910",
+        }
+    );
+    test_schema(
         "min -1 max 1",
         R"""({
             "type": "integer",
@@ -402,6 +527,161 @@ static void test_simple_grammar() {
             "12a45",
         }
     );
+
+    // Test case for a simple grammar with tokens
+    test_grammar(
+        "simple grammar with tokens",
+        R"""(
+            root ::= <[10]> content <[11]>
+            content ::= (!<[11]>)*)""",
+        // Passing strings
+        {
+            token(10) + "hello world" + token(11),
+            token(10) + "text with " + token(12) + " other tokens " + token(13) + " mixed in" + token(11),
+            token(10) + token(11),
+            token(10) + token(12) + token(13) + token(14) + token(15) + token(11),
+            token(10) + "a" + token(11),
+        },
+        // Failing strings
+        {
+            token(10) + "missing end token",
+            token(10),
+            "missing start token" + token(11),
+            token(10) + token(11) + token(11),  // double end token
+            token(11) + "wrong order" + token(10),
+        }
+    );
+}
+
+static void test_token_rule_utf8() {
+    // A byte-level token can hold part of a multibyte character, a token rule still takes it as a whole token
+    test_grammar(
+        "byte-split characters under token rules",
+        R"""(
+            root ::= <[10]> content <[11]>
+            content ::= (!<[11]>)*)""",
+        // Passing strings
+        {
+            token(10) + token(20, "\xF0") + token(21, "\x9F\xA6\x99") + token(11),
+            token(10) + token(22, "\xE2") + token(23, "\x98\x80") + token(11),
+            token(10) + token(24, "a\xF0") + token(21, "\x9F\xA6\x99") + token(11),
+        },
+        // Failing strings
+        {
+            token(10) + token(20, "\xF0"),
+            token(10) + token(20, "\xF0") + token(11),
+        }
+    );
+
+    // A token rule can only start where a token starts, not after char rules consumed part of it
+    test_grammar(
+        "token rule after a char rule",
+        R"""(
+            root ::= "a" <[11]>)""",
+        // Passing strings
+        {
+            "a" + token(11),
+            token(12, "a") + token(11),
+        },
+        // Failing strings
+        {
+            token(11, "ab"),
+            token(12, "ab") + token(11),
+        }
+    );
+
+    // A token partly matched by a char rule stays partly matched for every alternative, whichever is checked first
+    test_grammar(
+        "token rule alternative after a char rule",
+        R"""(
+            root ::= "a" (!<[7]> | "bx"))""",
+        // Passing strings
+        {
+            "abx",
+            token(12, "abx"),
+            "a" + token(5),
+        },
+        // Failing strings
+        {
+            token(5, "aby"),
+            token(5, "ab"),
+        }
+    );
+}
+
+static void test_token_sets() {
+    test_grammar(
+        "token set with alternatives and ranges",
+        R"""(
+            root ::= <[1,5-9,12]>+)""",
+        // Passing strings
+        {
+            token(1),
+            token(5) + token(9),
+            token(7) + token(12) + token(1),
+        },
+        // Failing strings
+        {
+            token(2),
+            token(4),
+            token(10),
+            token(13),
+            token(5) + token(11),
+        }
+    );
+
+    test_grammar(
+        "negated token set",
+        R"""(
+            root ::= <[10]> (!<[11,20-29]>)* <[11]>)""",
+        // Passing strings
+        {
+            token(10) + token(11),
+            token(10) + "text" + token(12) + token(19) + token(30) + token(11),
+        },
+        // Failing strings
+        {
+            token(10) + token(20) + token(11),
+            token(10) + token(29) + token(11),
+            token(10) + token(11) + token(11),
+        }
+    );
+}
+
+static void test_opaque_tokens() {
+    // Char rules do not match a token that a token rule names, other tokens still match as text
+    test_grammar(
+        "tokens named by token rules are opaque to char rules",
+        R"""(
+            root ::= [^x]* <[11]> "done")""",
+        // Passing strings
+        {
+            "abc" + token(11) + "done",
+            token(11) + "done",
+            token(12) + token(11) + "done",
+        },
+        // Failing strings
+        {
+            "abc" + token(11) + "more" + token(11) + "done",
+            token(11) + token(11) + "done",
+        }
+    );
+
+    test_grammar(
+        "tokens named by a negated set are opaque to char rules",
+        R"""(
+            root ::= [^x]* !<[11,20-29]>)""",
+        // Passing strings
+        {
+            "abc" + token(30),
+            token(12) + token(30),
+        },
+        // Failing strings
+        {
+            token(25) + token(30),
+            token(11) + token(30),
+        }
+    );
 }
 
 static void test_complex_grammar() {
@@ -463,6 +743,34 @@ static void test_complex_grammar() {
             "123+456*789-123/456+789*123-456/789+123*456-789/123+456*789-123/456+789*123-456/",
         }
     );
+
+    // Test case for a more complex grammar with tokens
+    test_grammar(
+        "complex grammar with tokens",
+        R"""(
+            root ::= reasoning+ content tool-call*
+            reasoning ::= <[10]> (!<[11]>)* <[11]>
+            content ::= <[20]> (!<[21]>)* <[21]>
+            tool-call ::= <[12]> name <[13]> args <[14]>
+            name ::= (!<[13]>)+
+            args ::= (!<[14]>)*)""",
+        // Passing strings
+        {
+            token(10) + "I am thinking" + token(11) + token(20) + "hello world!" + token(21) + token(12) + "search" + token(13) + "query=test" + token(14),
+            token(10) + "reasoning 1" + token(11) + token(10) + "reasoning 2" + token(11) + token(20) + token(21) + token(12) + "tool" + token(13) + token(14),
+            token(10) + token(11) + token(20) + "content" + token(21),
+            token(10) + "think" + token(12) + " nested" + token(11) + token(20) + token(10) + "more content" + token(21) + token(12) + "fn" + token(13) + "x=1,y=2" + token(14) + token(12) + "fn2" + token(13) + token(14),
+            token(10) + "reasoning" + token(11) + token(10) + "more" + token(11) + token(10) + "even more" + token(11) + token(20) + "text" + token(21) + token(12) + "a" + token(13) + "b" + token(14) + token(12) + "c" + token(13) + "d" + token(14),
+        },
+        // Failing strings
+        {
+            token(20) + "content only" + token(21),
+            token(10) + "no closing reasoning",
+            token(10) + token(11) + token(20) + "no closing content",
+            token(10) + token(11) + token(20) + token(21) + token(12) + "incomplete tool",
+            token(10) + token(11) + token(11) + token(20) + token(21),
+        }
+    );
 }
 
 static void test_special_chars() {
@@ -490,6 +798,19 @@ static void test_special_chars() {
             "🔵🟠abc🟠🔵"
         }
     );
+
+    test_grammar(
+        "skip left factoring inside character classes",
+        "root ::= [ab] \"x\" | [ac] \"x\" | [ad] \"x\" | [ae] \"x\"",
+        {"ax", "bx", "cx", "dx", "ex"}, {"", "a", "fx", "axx"});
+    test_grammar(
+        "skip left factoring inside character ranges",
+        "root ::= [a-b] \"x\" | [a-c] \"x\" | [a-d] \"x\" | [a-e] \"x\"",
+        {"ax", "bx", "cx", "dx", "ex"}, {"", "a", "fx", "axx"});
+    test_grammar(
+        "left factor referenced character alternatives",
+        "root ::= a | b | c | d\na ::= \"p\" [a] \"x\"\nb ::= \"p\" [ab] \"x\"\nc ::= \"p\" [ac] \"x\"\nd ::= \"p\" [ad] \"x\"",
+        {"pax", "pbx", "pcx", "pdx"}, {"", "px", "pex", "paxx"});
 }
 
 static void test_quantifiers() {
@@ -655,6 +976,24 @@ static void test_quantifiers() {
             "0xFF 0x12 0xAB 0x00 0x00 0x00",
         }
     );
+    test_grammar(
+        "segfault",
+        // Grammar
+        R"""(
+            root ::= ( [x]* )*
+        )""",
+        // Passing strings
+        {
+            "",
+            "x",
+            "xx"
+        },
+        // Failing strings
+        {
+            "y",
+            "yy"
+        }
+    );
 }
 
 static void test_failure_missing_root() {
@@ -728,6 +1067,48 @@ static void test_failure_left_recursion() {
         empty ::= "blah" | )""";
     assert(test_build_grammar_fails(hardest_str));
 
+    const auto chain = [](int n) {
+        std::string s = "root ::= r0\n";
+        for (int i = 0; i < n; i++) {
+            s += "r" + std::to_string(i) + " ::= r" + std::to_string(i + 1) + "\n";
+        }
+        return s + "r" + std::to_string(n) + " ::= \"a\"\n";
+    };
+    llama_grammar * grammar = build_grammar(chain(100));
+    assert(grammar != nullptr);
+    llama_grammar_free_impl(grammar);
+    assert(test_build_grammar_fails(chain(1000)));
+
+    fprintf(stderr, "  ✅︎ Passed\n");
+}
+
+static void test_failure_missing_root_symbol() {
+    fprintf(stderr, "⚫ Testing missing root symbol:\n");
+
+    const std::string grammar_str = R"""(
+        root ::= "foobar"
+    )""";
+
+    llama_grammar * failure_result = build_grammar_with_root(grammar_str, "nonexistent");
+    assert(failure_result == nullptr);
+
+    fprintf(stderr, "  ✅︎ Passed\n");
+}
+
+static void test_custom_root_symbol_check() {
+    fprintf(stderr, "⚫ Testing custom root symbol check:\n");
+
+    const std::string custom_root_grammar_str = R"""(
+        foobar ::= "foobar"
+    )""";
+
+    llama_grammar * failure_result = build_grammar_with_root(custom_root_grammar_str, "root");
+    assert(failure_result == nullptr);
+
+    llama_grammar * success_result = build_grammar_with_root(custom_root_grammar_str, "foobar");
+    assert(success_result != nullptr);
+    llama_grammar_free_impl(success_result);
+
     fprintf(stderr, "  ✅︎ Passed\n");
 }
 
@@ -737,7 +1118,7 @@ static void test_json_schema() {
     // Otherwise, this test structure is the same.
 
     test_schema(
-        "empty schema (object)",
+        "empty schema (any value)",
         // Schema
         R"""(
             {}
@@ -746,14 +1127,16 @@ static void test_json_schema() {
         {
             R"""({})""",
             R"""({"foo": "bar"})""",
-        },
-        // Failing strings
-        {
-            "",
             "[]",
             "null",
             R"""("")""",
             "true",
+        },
+        // Failing strings
+        {
+            "",
+            R"""({"foo"})""",
+            "foo",
         }
     );
 
@@ -1293,17 +1676,41 @@ static void test_json_schema() {
             // R"""({"productId": 1, "productName": "A green door", "price": 12.50, "tags": ["home", "green", "home"]})""",
         }
     );
+
+    // the deepest schema of json_schema_to_grammar must give a valid grammar
+    std::string deep_schema;
+    for (int i = 0; i < 127; i++) {
+        deep_schema += R"({"type": "array", "items": )";
+    }
+    deep_schema += R"({"type": "string"})" + std::string(127, '}');
+    test_schema(
+        "127 nested arrays",
+        deep_schema,
+        // Passing strings
+        {
+            std::string(127, '[') + R"("a")" + std::string(127, ']'),
+        },
+        // Failing strings
+        {
+            std::string(126, '[') + R"("a")" + std::string(126, ']'),
+        }
+    );
 }
 
 int main() {
     fprintf(stdout, "Running grammar integration tests...\n");
     test_simple_grammar();
     test_complex_grammar();
+    test_token_rule_utf8();
+    test_token_sets();
+    test_opaque_tokens();
     test_special_chars();
     test_quantifiers();
     test_failure_missing_root();
     test_failure_missing_reference();
     test_failure_left_recursion();
+    test_failure_missing_root_symbol();
+    test_custom_root_symbol_check();
     test_json_schema();
     fprintf(stdout, "All tests passed.\n");
     return 0;
