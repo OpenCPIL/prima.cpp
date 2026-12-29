@@ -484,7 +484,7 @@ extern "C" {
         uint32_t data_port;         // rank r binds data_port + r      (default 5555)
         uint32_t signal_port;       // rank r binds signal_port + r    (default 6666)
 
-        // weak ranks removed by the auto-scheduler stay on the socket ring as relays (F6). the
+        // weak ranks removed by the auto-scheduler stay on the socket ring as relays. the
         // sockets then use the original rank and world, while n_world / rank / n_layer_window
         // describe the compact compute ring. orig_world = 0: the ring is the compute ring
         uint32_t orig_rank;

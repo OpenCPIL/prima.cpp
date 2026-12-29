@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: -k > 1 needs the HiGHS table. an architecture the auto-scheduler does not model
+# -k > 1 needs the HiGHS table. an architecture the auto-scheduler does not model
 # takes the speed fallback, which only produces a one-cycle table, so both ranks must refuse
 # -k 2 at once with an error (non-zero exit), not hang and not run with k = 1.
 set -uo pipefail

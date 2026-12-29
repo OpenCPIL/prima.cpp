@@ -1,6 +1,6 @@
 #pragma once
 
-// distributed topology after the auto-scheduler removed weak devices (F6).
+// distributed topology after the auto-scheduler removed weak devices.
 //
 // the socket ring keeps the original ranks: rank r always receives on data_port + r and sends to
 // (r + 1) % n_world_orig. a removed rank therefore stays on the path as a forwarder that relays

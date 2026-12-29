@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: heterogeneous ring - GPU master (rank 0, -ngl) + CPU worker (rank 1).
+# heterogeneous ring - GPU master (rank 0, -ngl) + CPU worker (rank 1).
 #   proves the boundary hidden handoff crosses devices in the real app path.
 #   the ring itself is device-agnostic; run with the Vulkan-built binaries on the
 #   GPU side (build-vk/bin) and any build on the CPU side.

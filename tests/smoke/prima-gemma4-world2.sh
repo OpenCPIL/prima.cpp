@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: gemma4-E2B (shared KV + token-derived PLE) over the world-2 ring.
+# gemma4-E2B (shared KV + token-derived PLE) over the world-2 ring.
 #   boundary rule: the suffix (master) must contain the KV sources, so for E2B
 #   (n_layer 35, n_layer_kv_from_start 15) use -lw "22,13" (rank1 = [0,13)).
 #   greedy output must equal the world-1 baseline. note: world-1 keeps the upstream

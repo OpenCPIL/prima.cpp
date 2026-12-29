@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: HiGHS auto-scheduler tier. world 2 with no -lw: every rank profiles its device
+# HiGHS auto-scheduler tier. world 2 with no -lw: every rank profiles its device
 # against the metadata-only model, the master solves the LP, the table is broadcast over the ring
 # and each rank loads only its window. outputs must be byte-identical to world 1.
 # device profiling runs fio benchmarks, so a case takes a few minutes on disk.

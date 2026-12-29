@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120 ring start race: the master starts first and sends its first decode message while the
+# ring start race: the master starts first and sends its first decode message while the
 # worker is still creating its context. the message must not be dropped by the worker's init drain
 # and the run must finish with the expected text. with a bad build the run hangs until TIMEOUT.
 set -uo pipefail

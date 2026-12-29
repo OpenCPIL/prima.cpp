@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: world 2 over the layer-window ring, both ranks on this host.
+# world 2 over the layer-window ring, both ranks on this host.
 #   rank 1 = prefix (CPU, -t 2), rank 0 = master tail (-t 6, optionally -ngl)
 # greedy output must equal the world-1 baseline (EXPECT).
 set -euo pipefail

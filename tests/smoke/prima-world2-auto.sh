@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: auto-scheduler tier - world 2 without -lw. ranks profile themselves on a
+# auto-scheduler tier - world 2 without -lw. ranks profile themselves on a
 # temporary full context, negotiate the layer table over the ring, then run the same windowed
 # path as the manual -lw tiers. output must equal EXPECT.
 set -euo pipefail

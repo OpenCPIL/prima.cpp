@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120 F10 tier: rejection path. The draft is smaller and weaker than the target, so
+# speculative rejection tier: The draft is smaller and weaker than the target, so
 # verification rejects drafted tokens and the rollback runs on every ring rank (seq_rm replicated
 # over the ring). The distributed answer must equal world 1 with the same draft.
 set -uo pipefail

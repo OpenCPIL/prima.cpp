@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120 F6 cross-machine tier: three ranks, the worker on srv1 sits in the MIDDLE of the ring
+# cross-machine tier: three ranks, the worker on srv1 sits in the MIDDLE of the ring
 # (master host -> srv1 -> local rank 2 -> master). srv1 is the weak device, so the auto-scheduler is
 # expected to remove it: it has to relay the ring as a forwarder while the master and rank 2 compute.
 # the output must contain EXPECT; the roles are printed from the logs.

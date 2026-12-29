@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120 F6 tier: three ranks on one host, HiGHS auto-scheduler, no -lw. whatever the table
+# topology tier: three ranks on one host, HiGHS auto-scheduler, no -lw. whatever the table
 # decides, the output must be byte-identical to world 1. the rank 1 flags make it the weak one, so a
 # removed middle rank has to relay the ring (forwarder) while the master and rank 2 compute.
 # every rank prints its role; the tier reports them and fails when the output differs.

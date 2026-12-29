@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: llama-server distributed tier (master rank 0 + worker rank 1 over the ring).
+# llama-server distributed tier (master rank 0 + worker rank 1 over the ring).
 #   -np 2 on both ranks; two different prompts must come back identical to the recorded
 #   expectations; both processes must exit on SIGTERM within a few seconds.
 set -euo pipefail

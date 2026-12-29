@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120 F6 tier with a Vulkan master: three ranks, HiGHS auto-scheduler, no -lw. the master
+# topology Vulkan tier: three ranks with a Vulkan master, HiGHS auto-scheduler, no -lw. the master
 # is the Vulkan build, the two workers are CPU-only builds. a backend mix is not byte-identical to
 # world 1 (see v120-lp-vk.sh), so the check is the expected text plus the roles printed by the ranks.
 # the scheduler may remove a rank; a removed rank must relay (forwarder) and the run must finish.

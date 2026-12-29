@@ -47,7 +47,7 @@ bool llama_dist_compute_windows(
     for (uint32_t r = 0; r < n_world; ++r) {
         if (n_layer_window[r] == 0) {
             LLAMA_LOG_ERROR("%s: rank %u has n_layer_window = 0 - every active rank needs at least one"
-                            " layer (idle ranks are created by the scheduler's device removal, F6)\n", __func__, r);
+                            " layer (idle ranks are created by the scheduler's device removal)\n", __func__, r);
             GGML_ABORT("invalid layer window");
         }
     }
@@ -157,7 +157,7 @@ static uint32_t map_rank_to_port(uint32_t rank, uint32_t base_port) {
     return base_port + rank;
 }
 
-// ring liveness (F6). the master sends a ping around the original ring every kDistPingMs; each rank
+// ring liveness. the master sends a ping around the original ring every kDistPingMs; each rank
 // forwards it and the master consumes its own ping when it comes back, so a ping in the master's
 // queue proves that the whole ring is alive. a rank that waits without any frame fails after the
 // idle timeout, but only once the ring has been seen: before that the startup timeout applies,
@@ -279,7 +279,7 @@ void llama_dist_init(llama_context * ctx) {
         s->set(zmq::sockopt::linger, 0);
     }
 
-    // the sockets run on the original ring: weak ranks removed by the scheduler still relay (F6)
+    // the sockets run on the original ring: weak ranks removed by the scheduler still relay
     const uint32_t rank      = cparams.orig_world ? cparams.orig_rank  : cparams.rank;
     const uint32_t n_world   = cparams.orig_world ? cparams.orig_world : cparams.n_world;
     const uint32_t next_rank = (rank + 1) % n_world;

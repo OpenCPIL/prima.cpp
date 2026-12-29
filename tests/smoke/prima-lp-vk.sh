@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: LP auto-scheduler with a Vulkan master (rank 0) and a CPU-only worker (rank 1),
+# LP auto-scheduler with a Vulkan master (rank 0) and a CPU-only worker (rank 1),
 # no -lw. The run must finish without a crash or a stall and print the scheduler path per case.
 # The output must contain EXPECT; a mixed-backend stream is not byte-identical to world 1,
 # so no cmp here.

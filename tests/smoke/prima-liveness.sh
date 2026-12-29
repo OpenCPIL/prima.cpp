@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120 F6 liveness tier: world 2 with a manual table, the master is killed with SIGKILL in
+# liveness tier: world 2 with a manual table, the master is killed with SIGKILL in
 # the middle of a generation. the worker must notice that the ring went silent and exit with a
 # non-zero code after the idle timeout, instead of waiting forever.
 set -uo pipefail

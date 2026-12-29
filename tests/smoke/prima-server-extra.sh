@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: extended llama-server dist tier.
+# extended llama-server dist tier.
 # sequential and repeated-prompt phases (prompt cache disabled for dist, so a repeat is a
 # full re-decode through the ring) must be byte-identical to the single-process server.
 # the 4-way parallel phase only checks semantic agreement: concurrent slot scheduling is

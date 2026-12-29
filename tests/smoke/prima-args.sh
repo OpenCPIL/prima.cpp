@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120 F7 tier: the distributed flags and their env names follow upstream prima.cpp. the help
+# CLI flags tier: the distributed flags and their env names follow upstream prima.cpp. the help
 # text must list the master names, and a two-rank run must work with the long flags and with the env
 # variables alone. both runs must match world 1 byte for byte.
 set -uo pipefail

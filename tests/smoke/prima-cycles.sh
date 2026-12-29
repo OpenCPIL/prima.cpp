@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: cyclic piped-ring tier. sum(n_layer_window) = S must divide n_layer; the ring
+# cyclic piped-ring tier. sum(n_layer_window) = S must divide n_layer; the ring
 # walks k = n_layer / S cycles per token (master prima.cpp's "piped-ring parallelism").
 # world-2 / world-3 cyclic streams must be byte-identical to world-1.
 # FULL=1 additionally runs the real models (Llama-3.2-1B, Qwen3.5-2B) - slow but recommended.

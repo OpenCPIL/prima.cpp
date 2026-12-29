@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: world 2 across two machines: rank 1 on SRV1 (portable SSE2 build),
+# world 2 across two machines: rank 1 on SRV1 (portable SSE2 build),
 # master rank 0 here. requires: /root/prima/v120 deployed on the worker host, the same
 # GGUF on both machines, direct L2 connectivity (no firewall rules for the ring ports).
 set -euo pipefail

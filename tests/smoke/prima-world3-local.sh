@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: world 3 over the layer-window ring, all ranks on this host.
+# world 3 over the layer-window ring, all ranks on this host.
 #   rank 1 [0,8), rank 2 [8,16), master rank 0 [16,24) for the default model
 set -euo pipefail
 cd "$(dirname "$0")/../.."

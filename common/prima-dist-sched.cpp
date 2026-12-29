@@ -1083,7 +1083,7 @@ bool common_dist_auto_schedule(common_params & params, struct llama_model * mode
         return false;
     }
 
-    // weak ranks leave the compute ring (F6): they relay the frames of the original ring, the rest
+    // weak ranks leave the compute ring: they relay the frames of the original ring, the rest
     // compute over a compact ring. the table is the same on every rank, so the roles agree
     const dist_topo topo = plan_topology(n_world, sched.n_layer_window, nullptr);
     if (!topo.ok) {

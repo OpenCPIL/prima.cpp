@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: ring prefetch tier (upstream --prefetch/--force). outputs must stay byte-identical
+# ring prefetch tier (upstream --prefetch/--force). outputs must stay byte-identical
 # to world-1 with prefetching active, and the prefetch pass must actually run (log line).
 # HDD=1 adds the Qwen3.5-4B cross-machine-disk case with a timing record.
 set -uo pipefail

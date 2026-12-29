@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: qwen35 (hybrid GDN + mrope) world 2 regression tier.
+# qwen35 (hybrid GDN + mrope) world 2 regression tier.
 #   multi-chunk prefill on a random-word prompt: this is the tier that catches mrope
 #   section drift on ring embedding rows (see commit e71a2bb). greedy stream must
 #   contain EXPECT. model/tokenizer/args must match the recorded expectation.

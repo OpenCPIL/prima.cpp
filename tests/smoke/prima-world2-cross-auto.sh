@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: world 2 across two machines using the auto-scheduler (no -lw):
+# world 2 across two machines using the auto-scheduler (no -lw):
 # each rank profiles decode on a temporary full context, the master splits layers
 # by measured speed and broadcasts the table over the ring. the worker runs a
 # different (SSE2-only) build than the master, so this tier checks semantic

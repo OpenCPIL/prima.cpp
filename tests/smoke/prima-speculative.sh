@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120 F10 tier: speculative decoding with the draft model on the master only.
+# speculative decoding tier: the draft model runs on the master only.
 # the reference is world 1 with the same draft: speculative verification runs its batches in a
 # different shape than a token-by-token decode, so its greedy answer is not guaranteed to match the
 # target-only run (the numeric noise floor). the distributed runs must match the reference, the worker

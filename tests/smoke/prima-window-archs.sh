@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# research-v120: layer-window coverage tier.
+# layer-window coverage tier.
 # synthetic f16 fixtures (2-layer) for qwen/qwen2/qwen2moe/qwen3/qwen3moe split -lw 1,1,
 # plus a real Qwen3-0.6B split 14,14. world-1 and world-2 greedy streams must be identical.
 set -uo pipefail

@@ -1297,7 +1297,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
     // prima: distributed auto-schedule: staged metadata load
     // distributed auto-schedule: with world > 1 and no -lw, load the model metadata first, solve
-    // the layer table over the ring, then materialise only this rank's window (stage 5 of F5)
+    // the layer table over the ring, then materialise only this rank's window
     const bool dist_auto = params.n_world > 1 && params.n_layer_window[0] == 0 && !model_only;
 
     llama_model * model = nullptr;
@@ -1866,9 +1866,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     mparams.keep_out_in_metal = params.keep_out_in_metal;
     mparams.keep_out_in_cuda  = params.keep_out_in_cuda;
 
-    // distributed inference: load only this rank's window of layer tensors. the auto-scheduler
-    //   negotiates the window after model load, so it keeps the full load here (stage 5 will
-    //   switch it to a two-phase metadata -> schedule -> tensors path)
+    // distributed inference with a manual -lw table: load only this rank's window of layer tensors
     if (params.n_world > 1 && params.n_layer_window[0] != 0) {
         mparams.n_world = params.n_world;
         mparams.rank    = params.rank;

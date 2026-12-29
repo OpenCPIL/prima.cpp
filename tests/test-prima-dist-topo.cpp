@@ -1,4 +1,4 @@
-// distributed topology after weak-device removal (F6): pure functions, no sockets, no model.
+// distributed topology after weak-device removal: pure functions, no sockets, no model.
 // checks the role of every original rank, the compact ranks and the compact tables.
 
 #include "prima-dist-topo.h"
