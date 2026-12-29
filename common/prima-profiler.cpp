@@ -121,15 +121,15 @@ static size_t get_page_size() {
 static const char * get_uname_os() {
     std::unique_ptr<FILE, decltype(&pclose)> pipe(popen("uname -o", "r"), pclose);
     if (!pipe) {
-        return "Unknown"; 
+        return "Unknown";
     }
 
-    static char buffer[16]; 
+    static char buffer[16];
     if (fgets(buffer, sizeof(buffer), pipe.get()) != nullptr) {
         buffer[strcspn(buffer, "\n")] = '\0';
-        return buffer; 
+        return buffer;
     }
-    return "Unknown"; 
+    return "Unknown";
 }
 
 const char * device_name() {
@@ -141,7 +141,7 @@ const char * device_name() {
         strncpy(device_name, "Unknown Windows Device", sizeof(device_name));
     }
 #elif defined(__linux__)
-    const char * os = get_uname_os(); 
+    const char * os = get_uname_os();
     if (strstr(os, "Android") != nullptr) {
         std::unique_ptr<FILE, decltype(&pclose)> pipe(popen("getprop ro.product.model", "r"), pclose);
         if (pipe) {
@@ -229,7 +229,7 @@ static float device_flops(struct llama_model * model, enum ggml_type src0t, enum
         }
     }
 
-    std::vector<float> matrix_A(n_embd * n_embd, 1.0f); 
+    std::vector<float> matrix_A(n_embd * n_embd, 1.0f);
     std::vector<float> matrix_B(n_embd * n_embd, 1.0f / n_embd);
 
     ggml_backend_t backend = profiler_backend_init(btype);
@@ -266,7 +266,7 @@ static float device_flops(struct llama_model * model, enum ggml_type src0t, enum
         ctx_cgraph = ggml_init(params0);
 
         gf = ggml_new_graph(ctx_cgraph);
-        
+
         cur = ggml_mul_mat(ctx_cgraph, tensor_a, tensor_b);
         for (int i = 0; i < n_repeat - 1; i++) {
             cur = ggml_mul_mat(ctx_cgraph, tensor_a, cur);
@@ -296,7 +296,7 @@ static float device_flops(struct llama_model * model, enum ggml_type src0t, enum
             backend_buft.push_back(ggml_backend_get_default_buffer_type(bak));
         }
     }
-    
+
     ggml_backend_sched_t sched = ggml_backend_sched_new(backends.data(), backend_buft.data(), backends.size(), 256, false, true);
 
     bool ok = ggml_backend_sched_reserve(sched, gf);
@@ -360,7 +360,7 @@ float device_cuda_flops(struct llama_model * model, enum ggml_type src0t, enum g
 float device_inp_embd_delay(struct llama_model * model, enum ggml_type src0t, int n_tokens, int n_threads) {
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
     const int n_embd  = llama_model_n_embd(model);
-    
+
     ggml_backend_t backend = ggml_backend_cpu_init();
     if (!backend) {
         LOG_INF("%s: ggml backend init failed\n", __func__);
@@ -478,7 +478,7 @@ static bool device_is_docker_container() {
     std::ifstream cgroup_file("/proc/1/cgroup");
     std::string line;
     while (std::getline(cgroup_file, line)) {
-        if (line.find("docker") != std::string::npos || 
+        if (line.find("docker") != std::string::npos ||
             line.find("containerd") != std::string::npos) {
             return true;
         }
@@ -566,7 +566,7 @@ static uint64_t device_host_physical_memory(bool available) {
             // active pages compression has higher priority than releasing the clean mmap-ed pages
             // some of the active pages can be compressed to save memory for our mmap-ed model weights
             if (is_uma_arch()) {
-                // assume 10% of active pages can be compressed on macOS UMA (an empirical value) 
+                // assume 10% of active pages can be compressed on macOS UMA (an empirical value)
                 // because GPU is more likely to use the inactive memory
                 memory += vm_stats.active_count * 0.1 * page_size;
             } else {
@@ -683,7 +683,7 @@ static uint64_t device_cgroup_physical_memory(bool available) {
                 available_memory = mem_low;
             }
             available_memory += slab_reclaimable * 0.5 + mmap_file * 0.5;
-            
+
             return available_memory < mem_max ? available_memory : mem_max;
         } else {
             LOG_WRN("Using cgroup v1, the available memory could be error, will be addressed later\n");
@@ -784,9 +784,9 @@ static uint64_t device_cgroup_swap_memory(bool available) {
     }
 
     if (is_cgroup_v2) {
-        file_path = "/sys/fs/cgroup/memory.swap.max"; 
+        file_path = "/sys/fs/cgroup/memory.swap.max";
     } else {
-        file_path = "/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes"; 
+        file_path = "/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes";
     }
 
     std::ifstream mem_swap_file(file_path);
@@ -936,7 +936,7 @@ static void check_env_path() {
     setenv("PATH", update_env_path.c_str(), 1);
 }
 
-static void external_fio_impl(float * read_bw, float * write_bw, bool op_rand, int n_threads) {    
+static void external_fio_impl(float * read_bw, float * write_bw, bool op_rand, int n_threads) {
     pid_t pid = getpid(); // avoid conflict with other processes
 
     std::string test_file   = "fio_test_"   + std::to_string(pid);
@@ -1009,7 +1009,7 @@ numjobs=%d
         snprintf(fio_conf, sizeof(fio_conf), fio_conf_template, ioengine,
                  read_type,  block_size, test_file.c_str(), n_threads,
                  write_type, block_size, test_file.c_str(), n_threads);
-        
+
         std::ofstream conf(conf_file.c_str());
         if (!conf) {
             LOG_INF("Error: Unable to create configuration file\n");
@@ -1043,7 +1043,7 @@ numjobs=%d
     }
     *read_bw = 0.0f;
     *write_bw = 0.0f;
-    
+
     std::string line;
     std::regex read_regex(R"(READ: bw=([0-9.]+)([a-zA-Z/]+))");
     std::regex write_regex(R"(WRITE: bw=([0-9.]+)([a-zA-Z/]+))");
@@ -1093,10 +1093,10 @@ float device_memory_bw(int n_thread) {
 
     // memory bandwidth test function
     auto memory_bw_test = [](char * data, size_t total_size, size_t block_size, double & result) {
-        size_t n_iters = total_size / block_size; 
+        size_t n_iters = total_size / block_size;
         volatile char temp = 0; // volatile to prevent compiler optimization
         auto start = std::chrono::high_resolution_clock::now();
-        
+
         for (size_t i = 0; i < n_iters; i++) {
             // simulate block-wise sequential access
             size_t offset = i * block_size;
@@ -1115,10 +1115,10 @@ float device_memory_bw(int n_thread) {
     std::vector<std::thread> thread_pool;
     for (int i = 0; i < n_thread; ++i) {
         thread_pool.emplace_back(
-            memory_bw_test, 
-            data.data(), 
-            buffer_size / n_thread, 
-            MEM_TEST_BLOCK_SIZE, 
+            memory_bw_test,
+            data.data(),
+            buffer_size / n_thread,
+            MEM_TEST_BLOCK_SIZE,
             std::ref(results[i])
         );
     }
@@ -1210,8 +1210,8 @@ static float device_mem_copy(struct llama_model * model, enum profiler_backend_t
     const int64_t n_embd_k_gqa  = prima_model_n_embd_k_gqa(model);
     const int64_t n_embd_v_gqa  = prima_model_n_embd_v_gqa(model);
 
-    std::vector<float> src_mat_k(n_embd_k_gqa, 1.0f); 
-    std::vector<float> src_mat_v(n_embd_v_gqa, 1.0f); 
+    std::vector<float> src_mat_k(n_embd_k_gqa, 1.0f);
+    std::vector<float> src_mat_v(n_embd_v_gqa, 1.0f);
     std::vector<float> dst_mat_k(n_embd_k_gqa, 0.0f);
     std::vector<float> dst_mat_v(n_embd_v_gqa, 0.0f);
 
@@ -1238,7 +1238,7 @@ static float device_mem_copy(struct llama_model * model, enum profiler_backend_t
     struct ggml_tensor * dst_tensor_v = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, n_embd_v_gqa);
 
     ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
-    
+
     ggml_backend_tensor_set(src_tensor_k, src_mat_k.data(), 0, ggml_nbytes(src_tensor_k));
     ggml_backend_tensor_set(src_tensor_v, src_mat_v.data(), 0, ggml_nbytes(src_tensor_v));
     ggml_backend_tensor_set(dst_tensor_k, dst_mat_k.data(), 0, ggml_nbytes(dst_tensor_k));
@@ -1266,7 +1266,7 @@ static float device_mem_copy(struct llama_model * model, enum profiler_backend_t
         ggml_backend_cpu_set_n_threads(backend, n_threads);
     }
 
-    // warm-up 
+    // warm-up
     ggml_backend_graph_compute(backend, gf);
 
     const int64_t t_start = ggml_time_us();
@@ -1447,7 +1447,7 @@ static float device_compute_delay(struct device_info & dev_info, int n_layers, c
     cpu_latency_per_layer += (double)n_flops.layer_iq4nl_f32  / ((double)cpu.flops_iq4nl_f32  + EPS) / 1e9;
     cpu_latency_per_layer += (double)n_flops.layer_iq1m_f32   / ((double)cpu.flops_iq1m_f32   + EPS) / 1e9;
     double total_latency = 0.0f;
-    
+
     if (gs.cuda || gs.metal || gs.vulkan) {
         total_latency += gpu_latency_per_layer * n_gpu_layers;
         total_latency += cpu_latency_per_layer * (n_layers - n_gpu_layers);
@@ -1481,7 +1481,7 @@ static float device_compute_delay(struct device_info & dev_info, int n_layers, c
 static float device_memory_access_delay(struct device_info & dev_info, struct llama_model * model, const struct llama_context_params cparams, int n_layers) {
     auto n_bytes     = dev_info.model_bytes;
     int n_gpu_layers = std::min(static_cast<int>(cparams.n_gpu_layers), n_layers);
-    
+
     int64_t cpu_kv_size;
     int64_t gpu_kv_size;
 
@@ -1515,12 +1515,12 @@ static uint64_t device_termux_swappable_memory() {
     }
 
     uint64_t total_swappable = 0;
-    uint64_t active_anon     = 0; 
+    uint64_t active_anon     = 0;
     uint64_t inactive_anon   = 0;
 
     std::ifstream meminfo("/proc/meminfo");
     std::string line;
-    
+
     if (meminfo.is_open()) {
         while (std::getline(meminfo, line)) {
             if (line.find("Active(anon):") == 0) {
@@ -1669,7 +1669,7 @@ static float device_disk_access_delay(struct device_info & dev_info, struct llam
     float cpu_total_bytes_gib = (double)cpu_total_bytes / 1024.0 / 1024.0 / 1024.0; // convert to GiB
     float cpu_mem_avail       = dev_info.memory.available_physical; // GiB
     float total_mem_needed    = cpu_total_bytes_gib + cpu_kv_size_gib + cpu_compute_buf_gib;
-    
+
     // non-linux os uses random read bandwidth
     float disk_read_bw = dev_info.disk.read_rnd_bw * 1e9 / 1024.0 / 1024.0 / 1024.0; // convert GB/s to GiB/s
 
@@ -1695,7 +1695,7 @@ static float device_disk_access_delay(struct device_info & dev_info, struct llam
         } else {
             // if this linux not in termux env, use sequantial read bandwidth
             // POSIX_FADV_SEQUENTIAL is set on linux
-            disk_read_bw = dev_info.disk.read_seq_bw * 1e9 / 1024.0 / 1024.0 / 1024.0; 
+            disk_read_bw = dev_info.disk.read_seq_bw * 1e9 / 1024.0 / 1024.0 / 1024.0;
         }
 #endif
 
@@ -2125,7 +2125,7 @@ void device_print_props(struct device_info * dev_info_set, int n, struct llama_m
     }
     LOG_INF("\n");
 
-    LOG_INF("| CUDA flops (IQ4NLxF32, GFLOPS)  ");  
+    LOG_INF("| CUDA flops (IQ4NLxF32, GFLOPS)  ");
     for (int i = 0; i < n; ++i) {
         LOG_INF("| %-10.1f   ", dev_info_set[i].gpu_props.cuda_flops_iq4nl_f32);
     }
@@ -2164,7 +2164,7 @@ void device_print_props(struct device_info * dev_info_set, int n, struct llama_m
     LOG_INF("| Model flops (output IQ2XXSxF32) ");
     LOG_INF("| %-10" PRId64 "   ", dev_info_set[0].model_flops.output_iq2xxs_f32);
     LOG_INF("\n");
-    
+
     LOG_INF("| Model flops (output Q50xF32)    ");
     LOG_INF("| %-10" PRId64 "   ", dev_info_set[0].model_flops.output_q50_f32);
     LOG_INF("\n");
@@ -2323,8 +2323,8 @@ void device_print_props(struct device_info * dev_info_set, int n, struct llama_m
 
     LOG_INF("| Model params (layer IQ4NL)      ");
     LOG_INF("| %-10" PRId64 "   ", dev_info_set[0].model_params.layer_iq4nl);
-    LOG_INF("\n");        
-    
+    LOG_INF("\n");
+
     LOG_INF("| Model params (layer IQ1M)       ");
     LOG_INF("| %-10" PRId64 "   ", dev_info_set[0].model_params.layer_iq1m);
     LOG_INF("\n");
@@ -2367,11 +2367,11 @@ void device_print_props(struct device_info * dev_info_set, int n, struct llama_m
 
     LOG_INF("| Model params (output IQ1S)      ");
     LOG_INF("| %-10" PRId64 "   ", dev_info_set[0].model_params.output_iq1s);
-    LOG_INF("\n");    
+    LOG_INF("\n");
 
     LOG_INF("| Model params (output IQ4NL)     ");
     LOG_INF("| %-10" PRId64 "   ", dev_info_set[0].model_params.output_iq4nl);
-    LOG_INF("\n");  
+    LOG_INF("\n");
 
     LOG_INF("| Model params (output IQ1M)      ");
     LOG_INF("| %-10" PRId64 "   ", dev_info_set[0].model_params.output_iq1m);
@@ -2655,7 +2655,7 @@ size_t serialize(const struct device_info * dev_info, char ** buffer) {
     char * ptr = *buffer;
 
     if (*buffer == NULL) {
-        LOG_ERR("%s: failed to allocate %zu bytes for device info serialization\n", 
+        LOG_ERR("%s: failed to allocate %zu bytes for device info serialization\n",
                 __func__, total_size);
         return 0;
     }
@@ -3057,16 +3057,16 @@ void TopoRebuildHelperInfo::deserialize(const char * buffer) {
     memcpy(&is_forwarder, buffer + buffer_size, 1);
 }
 
-size_t TopoRebuildHelperInfo::serialize(char ** buffer) const{ 
+size_t TopoRebuildHelperInfo::serialize(char ** buffer) const{
     size_t buffer_size = ::serialize(&dev_info, buffer);
     char * buffer_ = (char *)malloc(buffer_size + 1);
 
     if (buffer_ == NULL) {
-        LOG_ERR("%s: failed to allocate %zu bytes for device info serialization\n", 
+        LOG_ERR("%s: failed to allocate %zu bytes for device info serialization\n",
                 __func__, buffer_size);
         return 0;
     }
-    
+
     memcpy(buffer_, *buffer, buffer_size);
     memcpy(buffer_ + buffer_size, &is_forwarder, 1);
     free(*buffer);

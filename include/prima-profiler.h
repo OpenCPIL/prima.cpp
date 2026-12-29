@@ -45,14 +45,14 @@ struct model_flops {
     int64_t layer_iq4nl_f32;
     int64_t layer_iq1m_f32;
 
-    model_flops() : 
+    model_flops() :
         inp_embd_ms        (0.0f),
-        output_f32_f32     (0), 
+        output_f32_f32     (0),
         output_f16_f32     (0),
         output_q2k_f32     (0),
         output_q4k_f32     (0),
         output_q5k_f32     (0),
-        output_q6k_f32     (0), 
+        output_q6k_f32     (0),
         output_iq2xxs_f32  (0),
         output_q50_f32     (0),
         output_q80_f32     (0),
@@ -69,7 +69,7 @@ struct model_flops {
         layer_q50_f32      (0),
         layer_q80_f32      (0),
         layer_iq1s_f32     (0),
-        layer_iq4nl_f32    (0), 
+        layer_iq4nl_f32    (0),
         layer_iq1m_f32     (0)
         {}
 };
@@ -151,7 +151,7 @@ struct model_params {
         layer_q50       (0),
         layer_q80       (0),
         layer_iq1s      (0),
-        layer_iq4nl     (0), 
+        layer_iq4nl     (0),
         layer_iq1m      (0)
         {}
 };
@@ -165,7 +165,7 @@ struct model_bytes {
     int64_t nb_layer;
     int64_t nb_output;
 
-    // used to estimate the compute buffer size 
+    // used to estimate the compute buffer size
     int64_t nb_output_w;
     int64_t nb_output_norm_w;
     int64_t nb_attn_norm_w;
@@ -176,7 +176,7 @@ struct model_bytes {
     model_bytes() :
         nb_input        (0),
         nb_layer        (0),
-        nb_output       (0), 
+        nb_output       (0),
         nb_output_w     (0),
         nb_output_norm_w(0),
         nb_attn_norm_w  (0),

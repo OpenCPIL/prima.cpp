@@ -22,18 +22,18 @@ struct cpu_props {
     float        flops_q5k_f32;     // in GFLOPS
     float        flops_q6k_f32;     // in GFLOPS
     float        flops_iq2xxs_f32;  // in GFLOPS
-    float        flops_q50_f32;     // in GFLOPS    
+    float        flops_q50_f32;     // in GFLOPS
     float        flops_q80_f32;     // in GFLOPS
     float        flops_iq1s_f32;    // in GFLOPS
     float        flops_iq4nl_f32;   // in GFLOPS
     float        flops_iq1m_f32;    // in GFLOPS
 
     cpu_props()
-        : name            (""), 
-          description     (""), 
-          cores           (0), 
-          flops_f32_f32   (0.0f), 
-          flops_f16_f32   (0.0f), 
+        : name            (""),
+          description     (""),
+          cores           (0),
+          flops_f32_f32   (0.0f),
+          flops_f16_f32   (0.0f),
           flops_q2k_f32   (0.0f),
           flops_q4k_f32   (0.0f),
           flops_q5k_f32   (0.0f),
@@ -41,7 +41,7 @@ struct cpu_props {
           flops_iq2xxs_f32(0.0f),
           flops_q50_f32   (0.0f),
           flops_q80_f32   (0.0f),
-          flops_iq1s_f32  (0.0f), 
+          flops_iq1s_f32  (0.0f),
           flops_iq4nl_f32 (0.0f),
           flops_iq1m_f32  (0.0f)
     {}
@@ -56,12 +56,12 @@ struct memory_info {
     float        cpu_read_ram_bw;    // in GB/s
     float        mem_cpy_delay;      // in ms
 
-    memory_info() : 
-        total_physical    (0.0f), 
-        available_physical(0.0f), 
+    memory_info() :
+        total_physical    (0.0f),
+        available_physical(0.0f),
         used_can_swap     (0.0f),
-        total_swap        (0.0f), 
-        available_swap    (0.0f), 
+        total_swap        (0.0f),
+        available_swap    (0.0f),
         cpu_read_ram_bw   (0.0f),
         mem_cpy_delay     (0.0f) {}
 };
@@ -75,13 +75,13 @@ struct gpu_support {
     bool         blas;
     bool         sycl;
 
-    gpu_support() : 
-        metal  (false), 
-        cuda   (false), 
-        vulkan (false), 
-        kompute(false), 
-        gpublas(false), 
-        blas   (false), 
+    gpu_support() :
+        metal  (false),
+        cuda   (false),
+        vulkan (false),
+        kompute(false),
+        gpublas(false),
+        blas   (false),
         sycl   (false) {}
 };
 
@@ -119,13 +119,13 @@ struct gpu_props {
     float        cuda_flops_iq1m_f32;     // in GFLOPS
     float        cuda_mem_cpy_delay;      // in ms
 
-    gpu_props() : 
-        name                    (""), 
-        description             (""), 
-        memory_free             (0.0f), 
-        memory_total            (0.0f), 
+    gpu_props() :
+        name                    (""),
+        description             (""),
+        memory_free             (0.0f),
+        memory_total            (0.0f),
         metal_read_vram_bw      (0.0f),
-        metal_flops_f32_f32     (0.0f), 
+        metal_flops_f32_f32     (0.0f),
         metal_flops_f16_f32     (0.0f),
         metal_flops_q2k_f32     (0.0f),
         metal_flops_q4k_f32     (0.0f),
@@ -139,8 +139,8 @@ struct gpu_props {
         metal_flops_iq1m_f32    (0.0f),
         metal_mem_cpy_delay     (0.0f),
         cuda_read_vram_bw       (0.0f),
-        cuda_flops_f32_f32      (0.0f), 
-        cuda_flops_f16_f32      (0.0f), 
+        cuda_flops_f32_f32      (0.0f),
+        cuda_flops_f16_f32      (0.0f),
         cuda_flops_q2k_f32      (0.0f),
         cuda_flops_q4k_f32      (0.0f),
         cuda_flops_q5k_f32      (0.0f),
@@ -186,16 +186,16 @@ struct device_info {
     struct model_params model_params;
     struct model_bytes  model_bytes;
 
-    device_info() : 
-        rank(0), 
-        device_name(""), 
+    device_info() :
+        rank(0),
+        device_name(""),
         device_os(""),
         next_ip(""),
         disk(),
-        cpu_props(), 
-        memory(), 
-        gpu_support(), 
-        gpu_props(), 
+        cpu_props(),
+        memory(),
+        gpu_support(),
+        gpu_props(),
         model_flops(),
         model_params(),
         model_bytes() {}
@@ -204,11 +204,11 @@ struct device_info {
 struct TopoRebuildHelperInfo{
     struct device_info dev_info;
     char               is_forwarder;
-    
+
     TopoRebuildHelperInfo():
         dev_info(),
         is_forwarder(0){}
-    
+
     void   deserialize(const char * buffer);
     size_t serialize(char ** buffer) const;
 };
@@ -220,7 +220,7 @@ enum profiler_backend_type {
     PROFILER_BACKEND_TYPE_VULKAN = 3,
 };
 
-const char * device_name(void); 
+const char * device_name(void);
 const char * device_os(void);
 
 uint32_t device_cpu_cores         (void);
@@ -242,7 +242,7 @@ float    device_vulkan_mem_copy   (struct llama_model * model);
 float    device_metal_read_vram_bw();
 float    device_cuda_read_vram_bw ();
 float    device_vulkan_read_vram_bw();
-void     device_get_props         (struct llama_model * model, int device, struct ggml_backend_dev_props * props); 
+void     device_get_props         (struct llama_model * model, int device, struct ggml_backend_dev_props * props);
 void     device_print_props       (struct device_info * dev_info_set, int n, struct llama_model * model, const struct llama_context_params cparams);
 
 int      device_has_metal  (void);
