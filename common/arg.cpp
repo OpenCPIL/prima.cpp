@@ -1681,7 +1681,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_N_WORLD"));
     add_opt(common_arg(
-        {"-r", "--rank", "--my-rank"}, "N",
+        {"--rank", "--my-rank"}, "N",
         string_format("my rank for distributed inference, 0 = master (default: %d)", params.rank),
         [](common_params & params, int value) {
             params.rank = value;

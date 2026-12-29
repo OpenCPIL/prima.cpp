@@ -22,11 +22,16 @@ check_help() { # text, the help column is padded, so spaces match loosely
     rc=1
     return 1
 }
-for s in "--next-node-ip" "--next-node" "--my-rank" "--world-size" "--layer-window" "--master-ip" \
+for s in "--rank" "--next-node-ip" "--next-node" "--my-rank" "--world-size" "--layer-window" "--master-ip" \
          "--master-priority" "-gm, --gpu-mem" "-k, --n-cycles" "--keep-out-in-cuda" \
          "LLAMA_ARG_NEXT_NODE_IP" "LLAMA_ARG_UNLOAD" "LLAMA_ARG_N_WORLD" "LLAMA_ARG_N_LAYER_WINDOW"; do
     check_help "$s"
 done
+# -r stays the upstream --reverse-prompt option, the rank option has long names only
+if [ "$(grep -cE -- '^ *-r,' <<<"$help")" -ne 1 ] || ! grep -qE -- '^ *-r, +--reverse-prompt' <<<"$help"; then
+    echo "  help: FAIL (-r must be listed for --reverse-prompt only)"
+    rc=1
+fi
 for old in "LLAMA_ARG_NEXT_IP" "LLAMA_ARG_PREFETCH"; do
     if grep -qF -- "$old" <<<"$help"; then
         echo "  help: FAIL (old env name $old still listed)"
